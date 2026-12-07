@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and project deletion, built and backfilled once at startup for existing databases (a
   failed build is rolled back and retried on the next start), and fail-closed to the old
   `LIKE` search where FTS5/trigram is unavailable, including a database opened on a machine
-  with an older SQLite; updating the index never fails a note or attachment write (#150)
+  with an older SQLite; updating the index never fails a note or attachment write, and an
+  index that missed a write (a failed update, or a shared database edited on a machine
+  that cannot use it) is not used until the next start rebuilds it (#150)
 - `reextract-attachments` skill and `tool_reextract_attachments` to bring attachments
   stored before the clean extraction up to date: replaces raw-dump/stale text siblings
   with clean text, fills in reading status and SHA-256, retries attachments whose

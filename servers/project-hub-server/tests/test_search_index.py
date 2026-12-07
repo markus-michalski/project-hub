@@ -408,3 +408,65 @@ def test_add_note_with_source_paths_indexes_once(project, tmp_path, monkeypatch)
     calls.clear()
     plain = add_note(project["id"], "Without source", "body")
     assert calls == [plain["id"]]
+
+
+# ---------------------------------------------------------------------------
+# Review round 2: an index that fell behind is never served, and is rebuilt (CI-7)
+# ---------------------------------------------------------------------------
+
+@requires_fts
+def test_index_left_behind_elsewhere_is_not_served_and_rebuilt(project, monkeypatch):
+    """A shared database edited on a machine that cannot use the index: the index falls
+    behind there, so a capable machine must not serve it until it is rebuilt at start."""
+    first = add_note(project["id"], "Before", "kept-current-term")
+
+    monkeypatch.setattr(idx_module, "_capable", False)  # the other machine
+    second = add_note(project["id"], "Elsewhere", "written-elsewhere-term")
+
+    monkeypatch.setattr(idx_module, "_capable", None)  # back on a capable machine
+    assert index_available() is False  # stale: not served
+    assert [r["title"] for r in search_notes("written-elsewhere-term")] == ["Elsewhere"]  # LIKE
+
+    init_db()  # next start rebuilds
+
+    assert index_available() is True
+    assert _note_ids(search_index_rows("written-elsewhere-term")) == {second["id"]}
+    assert len(search_index_rows("kept-current-term")) == 1  # rebuilt, not duplicated
+    assert _note_ids(search_index_rows("kept-current-term")) == {first["id"]}
+
+
+@requires_fts
+def test_failed_index_write_marks_index_stale_until_rebuilt(project, monkeypatch):
+    import sqlite3 as _sqlite3
+    original_insert = idx_module._insert_note_rows
+
+    def failing_insert(*args, **kwargs):
+        raise _sqlite3.OperationalError("simulated index write failure")
+
+    monkeypatch.setattr(idx_module, "_insert_note_rows", failing_insert)
+    note = add_note(project["id"], "Missed", "missed-by-index-term")  # must not raise
+
+    monkeypatch.setattr(idx_module, "_insert_note_rows", original_insert)
+    assert index_available() is False
+    assert [r["title"] for r in search_notes("missed-by-index-term")] == ["Missed"]  # LIKE
+
+    init_db()
+
+    assert index_available() is True
+    assert _note_ids(search_index_rows("missed-by-index-term")) == {note["id"]}
+
+
+@requires_fts
+def test_init_without_stale_flag_does_not_rebuild(project, monkeypatch):
+    add_note(project["id"], "Stable", "stable-term")
+    calls: list[int] = []
+    original_insert = idx_module._insert_note_rows
+
+    def counting_insert(*args, **kwargs):
+        calls.append(1)
+        return original_insert(*args, **kwargs)
+
+    monkeypatch.setattr(idx_module, "_insert_note_rows", counting_insert)
+    init_db()
+
+    assert calls == []  # a current index is left as it is
