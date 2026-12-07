@@ -126,10 +126,12 @@ def add_note(
     # Index the note for full-text search (#150). attach_files() already re-indexed it,
     # attachments included, when it stored at least one file; indexing again would only
     # repeat that work.
+    # The same holds for the project overview (#153): attach_files() regenerated it when it
+    # stored at least one file, so only rebuild it here when it did not.
     if not note.get("attachments_added"):
         sync_note_to_index(note_id)
+        regenerate_overview(project_id)
 
-    regenerate_overview(project_id)  # keep the project overview in step (#153)
     return note
 
 

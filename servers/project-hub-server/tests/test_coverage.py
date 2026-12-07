@@ -76,7 +76,9 @@ def test_coverage_line_is_ready_to_print(project):
 
     line = project_coverage(project["id"])["line"]
     assert "Abdeckung:" in line
-    assert "1 Notiz" in line  # "1 Notizen" substring match
+    assert "1 Notiz durchsucht" in line  # singular for one note
+    assert "1 Anhang mit lesbarem Text" in line  # singular for one attachment
+    assert "3 Anhänge nicht lesbar" in line  # plural for three
     # non-readable count and breakdown are mentioned
     assert "nicht lesbar" in line.lower()
     assert "image" in line and "failed" in line and "unknown" in line
@@ -94,13 +96,38 @@ def test_coverage_project_not_found():
     assert "error" in project_coverage(999999)
 
 
+def test_coverage_line_plural_forms(project):
+    for i in range(2):
+        add_note(project["id"], f"N{i}", "body")
+    line = project_coverage(project["id"])["line"]
+    assert "2 Notizen durchsucht" in line
+    assert "0 Anhänge mit lesbarem Text" in line
+    assert "0 Anhänge nicht lesbar" in line
+
+
 @pytest.mark.fts
-def test_coverage_index_mode_counts_indexed_notes(project):
-    add_note(project["id"], "N1", "a")
+def test_coverage_index_mode_counts_indexed_notes(project, tmp_path):
+    n1 = add_note(project["id"], "N1", "a")
     add_note(project["id"], "N2", "b")
+    # An extracted attachment adds its own FTS row (source_type "attachment"); it must not
+    # be counted as an indexed note.
+    text_file = tmp_path / "deck.pdf.md"
+    text_file.write_text("attachment text", encoding="utf-8")
+    _set_attachments(n1["id"], [
+        {"name": "deck.pdf", "path": str(tmp_path / "deck.pdf"), "sha256": "4" * 64,
+         "text_status": "extracted", "text_path": str(text_file)},
+    ])
+    from tools.search_index import sync_note
+    sync_note(n1["id"])
+    with db_connection() as conn:
+        rows = conn.execute(
+            "SELECT COUNT(*) FROM search_index WHERE project_id = ?", (project["id"],)
+        ).fetchone()[0]
+    assert rows == 3  # 2 note rows + 1 attachment row
+
     cov = project_coverage(project["id"])
     assert cov["search_mode"] == "index"
-    assert cov["notes"]["indexed"] == 2  # both notes are in the FTS index
+    assert cov["notes"]["indexed"] == 2  # note rows only, not the attachment row
 
 
 def test_coverage_like_mode_reports_zero_indexed(project, monkeypatch):

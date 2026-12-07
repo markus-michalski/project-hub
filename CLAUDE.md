@@ -84,7 +84,8 @@ Anti-Patterns section below.
   `tool_project_coverage(project_id)`: an absence statement is only allowed together with its
   coverage line, and non-readable files (`not_readable_files`) or a `"like"` search mode (no
   attachment text searched) must be named so the user knows a hit could be hiding in an unread
-  file. Coverage is a tool result shown to the user, never an assumption.
+  file. A query shorter than three characters never searches attachment text either, even in
+  `"index"` mode. Coverage is a tool result shown to the user, never an assumption.
 - **NEVER** modify the database directly — all state changes go through MCP tools.
 - **NEVER** confuse hub projects (client/contact tracking) with dev projects (mm-dev-toolkit),
   books (storyforge), or videos (vidcraft).

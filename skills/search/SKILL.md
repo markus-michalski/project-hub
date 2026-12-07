@@ -106,7 +106,10 @@ Entscheidung" from an empty result alone. Show the coverage line, and when
 `not_readable_files` is non-empty, name those files (file name + owning note) so the user
 knows a hit could be hiding in a file the system could not read — e.g. a scanned PDF or an
 image. If the coverage shows `search_mode` `"like"` (index unavailable), say that attachment
-text was *not* searched this run. An absence claim is only allowed together with that line.
+text was *not* searched this run. The same holds for any query shorter than three characters:
+`tool_search_notes` always uses the title/content substring search for those, even when
+`search_mode` is `"index"` — so for such a query also say that attachment text was not
+searched, and suggest a longer term. An absence claim is only allowed together with that line.
 
 ### 5. Offer Follow-Up
 

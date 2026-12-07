@@ -693,7 +693,9 @@ def tool_project_coverage(project_id: int) -> dict:
     Returns:
       - notes: {total, indexed}  — indexed = notes in the full-text index (0 in LIKE mode)
       - attachments: {total, with_text, empty, not_readable, by_status}
-      - search_mode: "index" (full-text) or "like" (substring fallback, index unavailable)
+      - search_mode: "index" (full-text) or "like" (substring fallback, index unavailable).
+        Query-independent: a search query shorter than 3 characters always uses the
+        title/content substring search (no attachment text), even in "index" mode
       - not_readable_files: [{note_id, note_title, name, status}] — files whose text could
         not be read (image, failed, unsupported, unknown)
       - line: a ready-to-print German coverage line

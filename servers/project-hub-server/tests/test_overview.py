@@ -6,7 +6,8 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from tools.attachments import attach_file, remove_attachment
+from tools import overview as overview_module
+from tools.attachments import attach_file, attach_files, remove_attachment
 from tools.db import db_connection
 from tools.notes import add_note, delete_note, update_note
 from tools.overview import (
@@ -30,6 +31,15 @@ def project(tmp_path, monkeypatch):
 
 def _overview_path(project: dict) -> Path:
     return Path(project["docs_path"]) / OVERVIEW_FILENAME
+
+
+def _set_attachments(note_id: int, attachments: list[dict]) -> None:
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps(attachments), note_id),
+            )
 
 
 def _clear_docs_path(project_id: int) -> None:
@@ -76,6 +86,24 @@ def test_render_has_do_not_edit_banner():
     low = md.lower()
     assert "generated" in low
     assert "do not edit" in low
+    # The banner names the real on-demand trigger, not the unrelated HTML /report skill.
+    assert "tool_generate_overview" in md
+    assert "/report" not in md
+
+
+def test_render_empty_not_readable_message_without_attachments():
+    md = _render_overview({"name": "Demo", "slug": "demo"}, [])
+    assert "Keine Anhänge vorhanden." in md
+    assert "Bild-freier" not in md
+
+
+def test_render_empty_not_readable_message_with_readable_attachments():
+    notes = [_note(1, "N1", "note", "2026-01-01 10:00:00", [
+        {"name": "ok.md", "path": "/a/ok.md", "sha256": "5" * 64,
+         "text_status": "extracted", "text_path": "/a/ok.md"},
+    ])]
+    md = _render_overview({"name": "Demo", "slug": "demo"}, notes)
+    assert "Keine — alle Anhänge konnten gelesen werden oder enthalten keinen Text." in md
 
 
 def test_render_not_readable_section_counts_and_lists():
@@ -110,6 +138,9 @@ def test_render_not_readable_section_counts_and_lists():
     # The four non-readable files are named in the not-readable section; the readable
     # one is not (it still appears later in the attachment listing).
     section = md[nr_idx:notes_idx]
+    # Exact counts: header total and the per-status breakdown.
+    assert "## Nicht lesbar (4)" in md
+    assert "Nach Status: failed: 1, image: 1, unknown: 1, unsupported: 1" in section
     assert "photo.png" in section
     assert "broken.pdf" in section
     assert "weird.xyz" in section
@@ -128,11 +159,17 @@ def test_render_marks_duplicate_attachments_both_entries():
         _note(2, "N2", "note", "2026-01-02 10:00:00", [
             {"name": "a-2.pdf", "path": "/a/a-2.pdf", "sha256": same,
              "text_status": "extracted", "text_path": "/a/a-2.pdf.md"},
+            {"name": "unique.pdf", "path": "/a/unique.pdf", "sha256": "u" * 64,
+             "text_status": "extracted", "text_path": "/a/unique.pdf.md"},
         ]),
     ]
     md = _render_overview(project, notes)
     # The short hash group marker appears for both entries (one per attachment row).
-    assert md.count(same[:8]) == 2
+    assert md.count(f"Dup {same[:8]}") == 2
+    # A file with a unique hash is not marked as a duplicate.
+    unique_row = next(line for line in md.splitlines() if "| unique.pdf |" in line)
+    assert "Dup" not in unique_row
+    assert "| — |" in unique_row
 
 
 def test_render_escapes_pipe_in_cells():
@@ -141,6 +178,22 @@ def test_render_escapes_pipe_in_cells():
     md = _render_overview(project, notes)
     assert r"A \| B" in md
     assert "A | B" not in md.replace(r"A \| B", "")
+
+
+def test_render_flattens_newlines_in_cells():
+    project = {"name": "Demo", "slug": "demo"}
+    notes = [_note(1, "Line1\nLine2\rLine3", "note", "2026-01-01 10:00:00", [
+        {"name": "multi\nline.pdf", "path": "/a/x.pdf", "sha256": "7" * 64,
+         "text_status": "failed", "text_path": None},
+    ])]
+    md = _render_overview(project, notes)
+    assert "Line1 Line2 Line3" in md
+    assert "multi line.pdf" in md
+    # Every table row stays on one line: no row is split by a raw newline/CR.
+    assert "\r" not in md
+    for line in md.splitlines():
+        if line.startswith("|"):
+            assert line.endswith("|")
 
 
 def test_render_is_deterministic():
@@ -163,9 +216,18 @@ def test_render_is_deterministic():
 
 def test_generate_writes_file_and_counts(project):
     note = add_note(project["id"], "Hello", "World")
+    other = add_note(project["id"], "Second", "body")
+    _set_attachments(other["id"], [
+        {"name": "a.pdf", "path": "/a/a.pdf", "sha256": "1" * 64,
+         "text_status": "extracted", "text_path": "/a/a.pdf.md"},
+        {"name": "b.png", "path": "/a/b.png", "sha256": "2" * 64,
+         "text_status": "image", "text_path": None},
+    ])
     result = generate_overview(project["id"])
 
     assert result["written"] is True
+    assert result["notes"] == 2
+    assert result["attachments"] == 2
     path = _overview_path(project)
     assert Path(result["path"]) == path
     assert path.exists()
@@ -241,6 +303,43 @@ def test_attach_and_remove_regenerate_overview(project, tmp_path):
     remove_attachment(note["id"], "pic.png")
     text = _overview_path(project).read_text(encoding="utf-8")
     assert "pic.png" not in text
+
+
+def test_attach_files_batch_regenerates_overview(project, tmp_path):
+    note = add_note(project["id"], "Batch", "body")
+    f1 = tmp_path / "first.pdf"
+    f2 = tmp_path / "second.png"
+    f1.write_bytes(b"one" * 10)
+    f2.write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 20)
+    result = attach_files(note["id"], [str(f1), str(f2)], home_override=_HOME)
+    assert len(result["attached"]) == 2
+
+    text = _overview_path(project).read_text(encoding="utf-8")
+    assert "first.pdf" in text
+    assert "second.png" in text
+
+
+def test_add_note_with_source_paths_regenerates_once(project, tmp_path, monkeypatch):
+    calls: list[int] = []
+    real = overview_module.generate_overview
+    monkeypatch.setattr(
+        overview_module, "generate_overview", lambda pid: calls.append(pid) or real(pid)
+    )
+    src = tmp_path / "import.pdf"
+    src.write_bytes(b"x" * 20)
+
+    add_note(project["id"], "Imported", "body", source_paths=[str(src)], home_override=_HOME)
+
+    assert calls == [project["id"]]  # attach_files regenerated; add_note did not repeat it
+    assert "import.pdf" in _overview_path(project).read_text(encoding="utf-8")
+
+
+def test_add_note_with_only_failed_source_paths_still_regenerates(project, tmp_path):
+    add_note(
+        project["id"], "Failed import", "body",
+        source_paths=[str(tmp_path / "missing.pdf")], home_override=_HOME,
+    )
+    assert "Failed import" in _overview_path(project).read_text(encoding="utf-8")
 
 
 def test_regenerate_overview_never_raises_without_docs_path(project):

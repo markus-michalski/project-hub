@@ -99,16 +99,21 @@ def _coverage_line(
     """A single German line a skill prints verbatim under search/resume output."""
     mode_label = "Volltextindex" if mode == "index" else "LIKE-Fallback, Index nicht verfügbar"
     parts = [
-        f"{total_notes} Notizen durchsucht ({mode_label})",
-        f"{with_text} Anhänge mit lesbarem Text",
+        f"{_count(total_notes, 'Notiz', 'Notizen')} durchsucht ({mode_label})",
+        f"{_count(with_text, 'Anhang', 'Anhänge')} mit lesbarem Text",
     ]
+    unreadable = f"{_count(not_readable, 'Anhang', 'Anhänge')} nicht lesbar"
     if not_readable:
         detail = ", ".join(
             f"{status}: {by_status[status]}"
             for status in _NOT_READABLE_STATUSES
             if by_status.get(status)
         )
-        parts.append(f"{not_readable} Anhänge nicht lesbar ({detail})")
-    else:
-        parts.append("0 Anhänge nicht lesbar")
+        unreadable += f" ({detail})"
+    parts.append(unreadable)
     return "Abdeckung: " + "; ".join(parts) + "."
+
+
+def _count(n: int, singular: str, plural: str) -> str:
+    """``n`` with the German singular for exactly one, else the plural ("0 Anhänge")."""
+    return f"{n} {singular if n == 1 else plural}"
