@@ -1165,6 +1165,28 @@ def test_eml_number_of_attachment_sections_is_capped(tmp_path):
     assert "3 weitere Anhänge ausgelassen" in text
 
 
+def test_eml_attachments_past_the_cap_are_not_converted(tmp_path):
+    from tools import eml_extract as eml_module
+
+    msg = _mail_with(From="a@example.com", Subject="Viele PDFs")
+    msg.set_content("kurz")
+    total = eml_module._MAX_ATTACHMENT_SECTIONS + 5
+    for i in range(total):
+        msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename=f"d{i}.pdf")
+    dest = tmp_path / "pdfs.eml"
+    dest.write_bytes(msg.as_bytes())
+    calls: list[str] = []
+
+    def _convert(payload, name):
+        calls.append(name)
+        return f"Text {name}"
+
+    text = extract_eml_text(dest, convert_attachment=_convert)
+
+    assert len(calls) == eml_module._MAX_ATTACHMENT_SECTIONS
+    assert "5 weitere Anhänge ausgelassen" in text
+
+
 def test_eml_attachment_without_filename_gets_fallback_label(tmp_path):
     msg = _mail_with(From="a@example.com", Subject="Ohne Namen")
     msg.set_content("kurz")
@@ -1293,6 +1315,18 @@ def test_attach_file_empty_markdown_reports_empty(project, note, tmp_path):
 
     assert result["text_status"] == "empty"
     assert result["text_path"] is None
+
+
+def test_markdown_with_long_leading_whitespace_is_extracted(tmp_path):
+    # The emptiness check reads in bounded chunks; text after more than one
+    # chunk of leading whitespace must still count as text.
+    dest = tmp_path / "spaet.md"
+    dest.write_bytes(b" " * (attachments_module._HASH_CHUNK_BYTES * 2 + 7) + b"# Inhalt")
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "extracted"
+    assert text_path == str(dest)
 
 
 def test_remove_attachment_does_not_delete_other_attachment_via_sibling_name(project, note, tmp_path):

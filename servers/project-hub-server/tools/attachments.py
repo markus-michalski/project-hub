@@ -75,6 +75,16 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _has_non_whitespace(path: Path) -> bool:
+    """True once any non-whitespace byte is found; reads in bounded chunks and stops
+    early, so a large text file is never loaded whole just to test for emptiness."""
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_HASH_CHUNK_BYTES), b""):
+            if chunk.strip():
+                return True
+    return False
+
+
 def _is_unsupported_format_error(exc: Exception) -> bool:
     """True if `exc` is MarkItDown's UnsupportedFormatException (no converter
     accepts the file), as opposed to FileConversionException or any other error.
@@ -113,7 +123,7 @@ def _convert_to_markdown_sibling(dest: Path) -> tuple[str, Optional[str]]:
         # extract and no sibling to write (which would also be a pointless `.md.md`).
         # A whitespace-only file reports `empty`, like any other format without text.
         try:
-            has_text = bool(dest.read_bytes().strip())
+            has_text = _has_non_whitespace(dest)
         except OSError:
             return "failed", None
         return ("extracted", str(dest)) if has_text else ("empty", None)

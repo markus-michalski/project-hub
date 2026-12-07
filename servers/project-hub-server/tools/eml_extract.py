@@ -141,6 +141,11 @@ def _attachment_sections(msg: EmailMessage, convert_attachment: Optional[Convert
             # Inline logos / image attachments: skipped like the outer image policy
             # (Claude reads images natively; no real OCR here — see #147).
             continue
+        if len(sections) >= _MAX_ATTACHMENT_SECTIONS:
+            # Count the overflow without decoding or converting it: extraction
+            # (temp file + MarkItDown) is the expensive part of a large mail.
+            skipped += 1
+            continue
         filename = att.get_filename() or "(unbenannt)"
         payload = _part_content(att)
         if isinstance(payload, EmailMessage):
@@ -152,9 +157,6 @@ def _attachment_sections(msg: EmailMessage, convert_attachment: Optional[Convert
         else:
             text = None
         if not text:
-            continue
-        if len(sections) >= _MAX_ATTACHMENT_SECTIONS:
-            skipped += 1
             continue
         text = _cap(text, _ATTACHMENT_TEXT_CAP)
         sections.append(f"## Anhang: {filename} ({att.get_content_type()})\n\n{text}")
