@@ -8,7 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Nothing yet
+- extract `.eml` attachments into clean text (header block, decoded body, inner
+  attachment text, forwarded mails) instead of MarkItDown's raw MIME dump, with
+  visible caps on body size and attachment sections; no sibling on parse failure,
+  never a raw dump (#148)
+- record a reading status (extracted/failed/image/unsupported/empty), text path and
+  SHA-256 content hash per attachment, with a duplicate-of hint for repeated bytes (#149)
 
 ### Changed
 - Nothing yet

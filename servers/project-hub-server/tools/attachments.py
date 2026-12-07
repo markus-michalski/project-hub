@@ -2,29 +2,41 @@
 
 Every file copy also generates a best-effort `<name>.md` sibling (via MarkItDown)
 so the text content of PDFs/DOCX/XLSX etc. is available without re-parsing the
-binary on every read. Images are skipped (no real OCR). See _convert_to_markdown_sibling().
+binary on every read. Images are skipped (no real OCR); `.eml` mails are parsed into
+clean text by the stdlib path (tools/eml_extract.py) instead of MarkItDown's raw MIME
+dump. Each attachment records a reading status and content hash (project-hub#149).
+See _convert_to_markdown_sibling().
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
 from .db import db_connection
+from .eml_extract import EmlParseError, extract_eml_text
 from .notes import get_note
 from .projects import get_project_by_id
 
 _SIZE_WARN_BYTES = 10 * 1024 * 1024  # 10 MB
+_HASH_CHUNK_BYTES = 64 * 1024
 
 # MarkItDown only extracts EXIF metadata for images (no llm_client wired in),
 # not real OCR text — a sibling .md would just be metadata noise. Claude reads
-# images natively, so skipping them is strictly better.
-_MARKDOWN_SKIP_EXTENSIONS = {
+# images natively, so skipping them is strictly better. Recorded as text_status
+# "image" (see _convert_to_markdown_sibling / project-hub#149).
+_IMAGE_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp",
-    ".tiff", ".tif", ".svg", ".heic", ".md", ".markdown",
+    ".tiff", ".tif", ".svg", ".heic",
 }
+
+# Files that are already readable Markdown/text: no extraction needed and no
+# sibling written — the copied file itself is the text (text_status "extracted").
+_ALREADY_TEXT_EXTENSIONS = {".md", ".markdown"}
 
 # Lazily instantiated on first real use — importing markitdown pulls in a heavy
 # transitive chain (pandas, numpy, onnxruntime, ~215 MB) that would otherwise
@@ -54,8 +66,48 @@ def _get_markitdown() -> Optional[Any]:
     return _markitdown
 
 
-def _convert_to_markdown_sibling(dest: Path) -> None:
-    """Best-effort: write `dest.name + '.md'` next to a copied attachment.
+def _sha256_file(path: Path) -> str:
+    """Streaming SHA-256 of a file's bytes — never loads the whole file at once."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_HASH_CHUNK_BYTES), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _has_non_whitespace(path: Path) -> bool:
+    """True once any non-whitespace byte is found; reads in bounded chunks and stops
+    early, so a large text file is never loaded whole just to test for emptiness."""
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(_HASH_CHUNK_BYTES), b""):
+            if chunk.strip():
+                return True
+    return False
+
+
+def _is_unsupported_format_error(exc: Exception) -> bool:
+    """True if `exc` is MarkItDown's UnsupportedFormatException (no converter
+    accepts the file), as opposed to FileConversionException or any other error.
+
+    Matched by class name across the MRO so we neither import markitdown eagerly
+    (importing it pulls in the ~215 MB pandas/numpy/onnxruntime chain — the whole
+    point of the lazy _get_markitdown) nor depend on markitdown's module layout.
+    """
+    return any(cls.__name__ == "UnsupportedFormatException" for cls in type(exc).__mro__)
+
+
+def _convert_to_markdown_sibling(dest: Path) -> tuple[str, Optional[str]]:
+    """Best-effort: write `dest.name + '.md'` next to a copied attachment and
+    classify what happened. Returns `(text_status, text_path)`:
+
+    - ``"image"``      — an image, skipped by design; ``text_path`` is None.
+    - ``"extracted"``  — readable text is available at ``text_path`` (the generated
+                         ``<name>.md`` sibling, or for a file that is already Markdown
+                         the copied file itself).
+    - ``"empty"``      — conversion produced only whitespace; no sibling written.
+    - ``"unsupported"``— no MarkItDown converter accepts this format.
+    - ``"failed"``     — conversion raised, the backend was unavailable, or the
+                         sibling path was already occupied by an unrelated file.
 
     Never raises — conversion failures only warn to stderr and must never abort
     the attachment copy itself. Never overwrites an existing file at the sibling
@@ -63,24 +115,112 @@ def _convert_to_markdown_sibling(dest: Path) -> None:
     (e.g. a real file literally named "notes.md"), so a collision just means no
     sibling gets written this time, rather than silently destroying user data.
     """
-    if dest.suffix.lower() in _MARKDOWN_SKIP_EXTENSIONS:
-        return
+    suffix = dest.suffix.lower()
+    if suffix in _IMAGE_EXTENSIONS:
+        return "image", None
+    if suffix in _ALREADY_TEXT_EXTENSIONS:
+        # Already readable text — the copied file itself is the text, nothing to
+        # extract and no sibling to write (which would also be a pointless `.md.md`).
+        # A whitespace-only file reports `empty`, like any other format without text.
+        try:
+            has_text = _has_non_whitespace(dest)
+        except OSError:
+            return "failed", None
+        return ("extracted", str(dest)) if has_text else ("empty", None)
+    if suffix == ".eml":
+        # MarkItDown turns .eml into a raw MIME dump; use the stdlib parser instead
+        # (project-hub#148). A parse failure yields `failed`, never a raw-dump sibling.
+        return _convert_eml_sibling(dest)
     sibling = dest.with_name(dest.name + ".md")
     if sibling.exists():
-        return
+        return "failed", None
     markitdown = _get_markitdown()
     if markitdown is None:
-        return
+        return "failed", None
     try:
         result = markitdown.convert(str(dest))
         markdown = result.markdown.strip()
-        if markdown:
-            sibling.write_text(markdown, encoding="utf-8")
     except Exception as exc:
+        if _is_unsupported_format_error(exc):
+            return "unsupported", None
         print(
             f"[project-hub] WARNING: Markdown conversion failed for {dest.name}: {exc}",
             file=sys.stderr,
         )
+        return "failed", None
+    if not markdown:
+        return "empty", None
+    try:
+        sibling.write_text(markdown, encoding="utf-8")
+    except OSError as exc:
+        print(
+            f"[project-hub] WARNING: Could not write Markdown sibling for {dest.name}: {exc}",
+            file=sys.stderr,
+        )
+        return "failed", None
+    return "extracted", str(sibling)
+
+
+def _extract_bytes_via_markitdown(payload: bytes, filename: str) -> Optional[str]:
+    """Extract text from an inner mail attachment's raw bytes via MarkItDown.
+
+    MarkItDown works on paths, so the bytes are written to a short-lived temp file
+    carrying the attachment's own suffix (so the right converter is chosen) and
+    removed again. Returns the extracted text, or None when nothing could be read.
+    """
+    markitdown = _get_markitdown()
+    if markitdown is None:
+        return None
+    suffix = Path(filename).suffix or ".bin"
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            # Record the path before writing: with delete=False the file already
+            # exists, so a failing write must still be cleaned up in `finally`.
+            tmp_path = Path(tmp.name)
+            tmp.write(payload)
+        result = markitdown.convert(str(tmp_path))
+        return result.markdown.strip() or None
+    except Exception as exc:
+        print(
+            f"[project-hub] WARNING: inner .eml attachment {filename} not extracted: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _convert_eml_sibling(dest: Path) -> tuple[str, Optional[str]]:
+    """Write a clean-text sibling for a `.eml` attachment (project-hub#148).
+
+    Returns `(text_status, text_path)` with the same vocabulary as
+    `_convert_to_markdown_sibling`. Never overwrites an existing sibling, and on a
+    parse failure returns `failed` without writing anything — no raw-dump fallback.
+    """
+    sibling = dest.with_name(dest.name + ".md")
+    if sibling.exists():
+        return "failed", None
+    try:
+        text = extract_eml_text(dest, convert_attachment=_extract_bytes_via_markitdown).strip()
+    except EmlParseError as exc:
+        print(f"[project-hub] WARNING: .eml parse failed for {dest.name}: {exc}", file=sys.stderr)
+        return "failed", None
+    except Exception as exc:
+        print(f"[project-hub] WARNING: .eml extraction failed for {dest.name}: {exc}", file=sys.stderr)
+        return "failed", None
+    if not text:
+        return "empty", None
+    try:
+        sibling.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        print(
+            f"[project-hub] WARNING: Could not write .eml sibling for {dest.name}: {exc}",
+            file=sys.stderr,
+        )
+        return "failed", None
+    return "extracted", str(sibling)
 
 
 def _get_attachments_dir(note: dict) -> Path:
@@ -120,11 +260,15 @@ def _resolve_source(file_path: str, home: Path) -> Path:
     return source
 
 
-def _copy_with_disambiguation(source: Path, dest_dir: Path, dest_name: str) -> Path:
+def _copy_with_disambiguation(
+    source: Path, dest_dir: Path, dest_name: str
+) -> tuple[Path, str, Optional[str]]:
     """Copy `source` into `dest_dir` as `dest_name`, never silently overwriting an
     existing file that happens to share that name — disambiguates with a counter
-    suffix instead (`invoice-2.pdf`, `invoice-3.pdf`, ...). Returns the actual
-    destination path used.
+    suffix instead (`invoice-2.pdf`, `invoice-3.pdf`, ...).
+
+    Returns `(dest, text_status, text_path)`: the actual destination path used plus
+    the reading status and text location from `_convert_to_markdown_sibling`.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
     name_path = Path(dest_name)
@@ -135,8 +279,33 @@ def _copy_with_disambiguation(source: Path, dest_dir: Path, dest_name: str) -> P
         dest = dest_dir / f"{stem}-{counter}{suffix}"
         counter += 1
     shutil.copy2(source, dest)
-    _convert_to_markdown_sibling(dest)
-    return dest
+    text_status, text_path = _convert_to_markdown_sibling(dest)
+    return dest, text_status, text_path
+
+
+def _project_attachment_hashes(project_id: int) -> dict[str, str]:
+    """Map sha256 -> stored path for every attachment already in the project.
+
+    Attachments live inside each note's `attachments` JSON column, so this scans
+    all notes of the project. Entries written before #149 carry no `sha256` and are
+    simply skipped (they match nothing). Used to flag a newly attached file whose
+    bytes already exist in the project with a `duplicate_of` hint.
+
+    Cost: one scan of every note's JSON per attach call (once per batch for
+    attach_files). Fine at current project sizes; if attach latency ever matters for
+    large projects, this is the place for an index on the hash.
+    """
+    hashes: dict[str, str] = {}
+    with db_connection() as conn:
+        rows = conn.execute(
+            "SELECT attachments FROM notes WHERE project_id = ?", (project_id,)
+        ).fetchall()
+    for row in rows:
+        for att in json.loads(row["attachments"]):
+            digest = att.get("sha256")
+            if digest and digest not in hashes:
+                hashes[digest] = att.get("path")
+    return hashes
 
 
 def attach_file(
@@ -167,10 +336,22 @@ def attach_file(
             file=sys.stderr,
         )
 
-    dest_dir = _get_attachments_dir(note)
-    dest = _copy_with_disambiguation(source, dest_dir, source.name)
+    sha256 = _sha256_file(source)
+    # Check for a project-wide duplicate before persisting, so the scan never sees
+    # the entry we are about to add.
+    duplicate_path = _project_attachment_hashes(note["project_id"]).get(sha256)
 
-    attachment = {"name": dest.name, "path": str(dest), "size": size}
+    dest_dir = _get_attachments_dir(note)
+    dest, text_status, text_path = _copy_with_disambiguation(source, dest_dir, source.name)
+
+    attachment = {
+        "name": dest.name,
+        "path": str(dest),
+        "size": size,
+        "sha256": sha256,
+        "text_status": text_status,
+        "text_path": text_path,
+    }
 
     current = json.loads(note["attachments"])
     current.append(attachment)
@@ -182,7 +363,12 @@ def attach_file(
                 (json.dumps(current), note_id),
             )
 
-    return attachment
+    # `duplicate_of` is a transient hint, never persisted into the stored entry
+    # (#149 scope: only name/path/size/sha256/text_status/text_path are keys).
+    result = dict(attachment)
+    if duplicate_path is not None:
+        result["duplicate_of"] = duplicate_path
+    return result
 
 
 def attach_files(
@@ -202,7 +388,10 @@ def attach_files(
     that create a note and attach in the same step (see add_note()'s source_paths)
     must catch this — the note row may already be committed by the time it's raised.
 
-    Returns {"attached": [{"name", "path", "size"}, ...], "failed": [{"path", "error"}, ...]}.
+    Returns {"attached": [...], "failed": [{"path", "error"}, ...]}. Each attached entry
+    is {"name", "path", "size", "sha256", "text_status", "text_path"}, plus a transient
+    "duplicate_of" hint (never persisted) when its bytes already exist in the project
+    or earlier in this batch.
     """
     note = get_note(note_id)
     if note is None:
@@ -214,6 +403,9 @@ def attach_files(
     attached: list[dict] = []
     failed: list[dict] = []
     seen: set[Path] = set()
+    # Seed with the project's existing hashes so a batch file duplicating an
+    # already-stored attachment is flagged, not only duplicates within this batch.
+    known_hashes = _project_attachment_hashes(note["project_id"])
 
     for file_path in file_paths:
         try:
@@ -228,14 +420,30 @@ def attach_files(
                     f"{size / 1024 / 1024:.1f} MB (> 10 MB)",
                     file=sys.stderr,
                 )
-            dest = _copy_with_disambiguation(source, dest_dir, source.name)
-            attached.append({"name": dest.name, "path": str(dest), "size": size})
+            sha256 = _sha256_file(source)
+            dest, text_status, text_path = _copy_with_disambiguation(source, dest_dir, source.name)
+            entry = {
+                "name": dest.name,
+                "path": str(dest),
+                "size": size,
+                "sha256": sha256,
+                "text_status": text_status,
+                "text_path": text_path,
+            }
+            result_entry = dict(entry)
+            duplicate_path = known_hashes.get(sha256)
+            if duplicate_path is not None:
+                result_entry["duplicate_of"] = duplicate_path
+            else:
+                known_hashes[sha256] = str(dest)
+            attached.append(result_entry)
         except (ValueError, OSError) as exc:  # FileNotFoundError is an OSError subclass
             failed.append({"path": file_path, "error": str(exc)})
 
     if attached:
+        # Persist the stored shape only — strip the transient `duplicate_of` hint.
         current = json.loads(note["attachments"])
-        current.extend(attached)
+        current.extend({k: v for k, v in a.items() if k != "duplicate_of"} for a in attached)
         with db_connection() as conn:
             with conn:
                 conn.execute(
@@ -252,6 +460,23 @@ def list_attachments(note_id: int) -> list[dict]:
     if note is None:
         raise ValueError(f"Note not found: {note_id}")
     return json.loads(note["attachments"])
+
+
+def _generated_sibling(entry: dict, file_path: Path) -> Optional[Path]:
+    """The text sibling that was generated for `entry`, if any, to delete with it.
+
+    Entries since #149 record it: only an `extracted` entry whose `text_path` is a
+    separate file has one. A `failed` entry has none, which matters when its sibling
+    path was refused because a different attachment already sits there (e.g. a real
+    `notes.md` next to `notes`) — guessing by name would delete that attachment.
+    Legacy entries without `text_status` fall back to the `<name>.md` convention.
+    """
+    if "text_status" not in entry:
+        return file_path.with_name(file_path.name + ".md")
+    text_path = entry.get("text_path")
+    if entry.get("text_status") == "extracted" and text_path and text_path != entry["path"]:
+        return Path(text_path)
+    return None
 
 
 def remove_attachment(note_id: int, file_name: str) -> None:
@@ -271,8 +496,8 @@ def remove_attachment(note_id: int, file_name: str) -> None:
     if file_path.exists():
         file_path.unlink()
 
-    sibling = file_path.with_name(file_path.name + ".md")
-    if sibling.exists():
+    sibling = _generated_sibling(match, file_path)
+    if sibling is not None and sibling.exists():
         sibling.unlink()
 
     updated = [a for a in current if a["name"] != file_name]
