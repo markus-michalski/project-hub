@@ -43,7 +43,12 @@ class Question:
 def questions_from_list(items: Any) -> list[Question]:
     if not isinstance(items, list):
         raise ValueError("a question file must contain a JSON array of question objects")
-    return [Question.from_dict(item) for item in items]
+    questions = []
+    for position, item in enumerate(items, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"entry {position} of the question file is not a JSON object: {item!r}")
+        questions.append(Question.from_dict(item))
+    return questions
 
 
 def _is_inside(path: Path, root: Path) -> bool:
@@ -57,11 +62,12 @@ def _is_inside(path: Path, root: Path) -> bool:
 def load_questions(path: str | Path, repo_root: str | Path) -> list[Question]:
     """Load and validate questions from an external JSON file.
 
+    A leading ``~`` is expanded, so a quoted or config-sourced ``~/...`` path works.
     Refuses a path that resolves inside ``repo_root``: real questions-with-answers must
     never be committed. Raises ``ValueError`` for an in-repo path or malformed content,
     ``FileNotFoundError`` when the file does not exist.
     """
-    path = Path(path)
+    path = Path(path).expanduser()
     repo_root = Path(repo_root)
     if _is_inside(path, repo_root):
         raise ValueError(

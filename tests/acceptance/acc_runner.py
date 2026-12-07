@@ -9,11 +9,13 @@ how the baseline is reached; those live in ``acc_fixture`` and ``acc_baseline``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Optional
 
 from acc_questions import Question
 
 SearchFn = Callable[..., list[dict]]
+TextOf = Callable[[dict], str]
 
 
 @dataclass
@@ -59,14 +61,44 @@ def _matches(result: dict, expected_source: str) -> bool:
     return expected_source.strip().lower() in _source_name(result).lower()
 
 
-def _phrase_present(result: dict, phrase: str) -> bool:
-    haystack = " ".join(
-        str(result.get(key, "") or "") for key in ("snippet", "title", "content")
-    ).lower()
-    return phrase.lower() in haystack
+def attachment_text(result: dict) -> str:
+    """The full extracted text of an attachment hit, or ``""`` for a note hit.
+
+    An attachment hit carries its owning note's ``title``/``content`` and only a short
+    ``snippet`` of the attachment around the query, so a phrase further away in the
+    attachment would look absent. This reads the stored text file instead, through the
+    note's attachment entries (``text_path``).
+    """
+    if result.get("source_type") != "attachment":
+        return ""
+    from tools.attachments import list_attachments
+
+    name = result.get("attachment_name")
+    for entry in list_attachments(result["id"]):
+        if entry.get("name") == name and entry.get("text_path"):
+            try:
+                return Path(entry["text_path"]).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return ""
+    return ""
 
 
-def evaluate(results: list[dict], question: Question, top_n: int) -> QuestionOutcome:
+def _phrase_present(result: dict, phrase: str, text_of: Optional[TextOf]) -> bool:
+    parts = [str(result.get(key, "") or "") for key in ("snippet", "title", "content")]
+    if text_of is not None:
+        parts.append(text_of(result))
+    return phrase.lower() in " ".join(parts).lower()
+
+
+def evaluate(
+    results: list[dict], question: Question, top_n: int, text_of: Optional[TextOf] = None
+) -> QuestionOutcome:
+    """Judge one question's search results.
+
+    ``text_of`` returns a hit's full source text for the phrase check (see
+    :func:`attachment_text`); without it the phrase is looked for in the snippet, title and
+    content only.
+    """
     top = results[:top_n]
     rank: Optional[int] = None
     matched: Optional[dict] = None
@@ -77,7 +109,9 @@ def evaluate(results: list[dict], question: Question, top_n: int) -> QuestionOut
             break
 
     if question.expected_phrase:
-        phrase_hit: Optional[bool] = bool(matched) and _phrase_present(matched, question.expected_phrase)
+        phrase_hit: Optional[bool] = matched is not None and _phrase_present(
+            matched, question.expected_phrase, text_of
+        )
     else:
         phrase_hit = None
 
@@ -90,8 +124,14 @@ def evaluate(results: list[dict], question: Question, top_n: int) -> QuestionOut
     )
 
 
-def measure(search: SearchFn, questions: list[Question], project_id: int, top_n: int) -> MeasureResult:
-    outcomes = [evaluate(search(q.query, project_id), q, top_n) for q in questions]
+def measure(
+    search: SearchFn,
+    questions: list[Question],
+    project_id: int,
+    top_n: int,
+    text_of: Optional[TextOf] = None,
+) -> MeasureResult:
+    outcomes = [evaluate(search(q.query, project_id), q, top_n, text_of) for q in questions]
     return MeasureResult(outcomes=outcomes)
 
 

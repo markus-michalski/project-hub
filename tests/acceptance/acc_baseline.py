@@ -64,6 +64,12 @@ def measure_baseline(
             f"baseline search subprocess failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
         )
 
-    per_query = json.loads(proc.stdout)
+    try:
+        per_query = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"baseline search subprocess output is not valid JSON ({exc}); "
+            f"stdout: {proc.stdout[:500]!r}; stderr: {proc.stderr.strip()[:500]!r}"
+        ) from exc
     outcomes = [evaluate(results, question, top_n) for question, results in zip(questions, per_query)]
     return MeasureResult(outcomes=outcomes)

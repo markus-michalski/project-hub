@@ -13,6 +13,9 @@ Two modes:
   --questions <path>         Run an external question file (questions with known answers)
                              against an existing database. The path must be OUTSIDE the repo.
 
+The phrase check of a hit uses its full text: for an attachment hit, the whole extracted
+attachment, not only the search snippet.
+
 Examples:
 
   # CI: fixture, with a baseline checkout of the tag, must stay at 100%
@@ -54,20 +57,35 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _error(message: str) -> int:
+    print(f"error: {message}", file=sys.stderr)
+    return 2
+
+
 def main(argv: list[str]) -> int:
     args = _parse_args(argv)
     if args.questions and args.project_id is None:
-        print("error: --project-id is required with --questions", file=sys.stderr)
-        return 2
+        return _error("--project-id is required with --questions")
 
-    # Pick HOME: fixture always gets a throwaway one; --questions uses --home or the real HOME.
-    if args.fixture:
-        home = tempfile.mkdtemp(prefix="ph-acceptance-")
-    else:
-        home = str(Path(args.home).expanduser()) if args.home else str(Path.home())
+    baseline_server = None
+    if args.baseline_path:
+        baseline_server = Path(args.baseline_path).expanduser().resolve() / "servers" / "project-hub-server"
+        if not baseline_server.is_dir():
+            return _error(f"no server dir at baseline path: {baseline_server}")
 
     # tools.* must be importable before use_home_env touches tools.config.
-    sys.path.insert(0, str(CURRENT_SERVER_DIR))
+    if str(CURRENT_SERVER_DIR) not in sys.path:
+        sys.path.insert(0, str(CURRENT_SERVER_DIR))
+
+    if args.fixture:
+        # A throwaway HOME, removed afterwards; on Windows an open SQLite file may hold it.
+        with tempfile.TemporaryDirectory(prefix="ph-acceptance-", ignore_cleanup_errors=True) as home:
+            return _run(args, home, baseline_server)
+    home = str(Path(args.home).expanduser()) if args.home else str(Path.home())
+    return _run(args, home, baseline_server)
+
+
+def _run(args: argparse.Namespace, home: str, baseline_server: Path | None) -> int:
     import acc_baseline
     import acc_fixture
     import acc_questions
@@ -76,9 +94,17 @@ def main(argv: list[str]) -> int:
     acc_runner.use_home_env(home)
 
     if args.fixture:
+        from tools import search_index
         from tools.db import init_db
 
         init_db()
+        if not search_index.index_available():
+            # Without the index the fixture's attachment answers are unreachable by design;
+            # report the missing capability, not a retrieval regression.
+            return _error(
+                "the full-text index (SQLite FTS5 with the trigram tokenizer) is not available "
+                "on this machine, so the fixture cannot measure retrieval"
+            )
         info = acc_fixture.build_fixture()
         project_id = info.project_id
         questions = acc_fixture.fixture_questions()
@@ -87,23 +113,25 @@ def main(argv: list[str]) -> int:
         try:
             questions = acc_questions.load_questions(args.questions, REPO_ROOT)
         except (ValueError, FileNotFoundError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
+            return _error(str(exc))
         project_id = args.project_id
         fail_under = 0.0 if args.fail_under is None else args.fail_under
 
     from tools.coverage import project_coverage
     from tools.search import search_notes
 
-    current = acc_runner.measure(search_notes, questions, project_id, args.top_n)
+    current = acc_runner.measure(
+        search_notes, questions, project_id, args.top_n, text_of=acc_runner.attachment_text
+    )
 
     baseline = None
-    if args.baseline_path:
-        baseline_server = Path(args.baseline_path).expanduser().resolve() / "servers" / "project-hub-server"
-        if not baseline_server.is_dir():
-            print(f"error: no server dir at baseline path: {baseline_server}", file=sys.stderr)
-            return 2
-        baseline = acc_baseline.measure_baseline(str(baseline_server), home, questions, project_id, args.top_n)
+    if baseline_server is not None:
+        try:
+            baseline = acc_baseline.measure_baseline(
+                str(baseline_server), home, questions, project_id, args.top_n
+            )
+        except RuntimeError as exc:
+            return _error(str(exc))
 
     coverage = project_coverage(project_id)
     coverage_line = coverage.get("line", "") if "error" not in coverage else f"Coverage: {coverage['error']}"

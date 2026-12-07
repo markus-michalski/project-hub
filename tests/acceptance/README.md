@@ -38,7 +38,8 @@ A JSON array. Each entry:
 - `query` — the string fed to the search layer (optional; defaults to `question`).
 - `expected_source` — the note title or attachment file name that holds the answer.
 - `expected_phrase` — a phrase that should appear in the matched hit (optional, extra
-  evidence; the headline metric is source-in-top-N).
+  evidence; the headline metric is source-in-top-N). It is looked for in the hit's full
+  text — for an attachment, the whole extracted attachment, not only the search snippet.
 
 **The real question file lives outside the repository and is never committed** — it contains
 questions about real client projects. The runner refuses a `--questions` path that resolves
@@ -49,7 +50,13 @@ no real data and is loaded only through `--fixture`, not `--questions`.
 
 ## Running it
 
-Everything runs in a throwaway `HOME`, so the fixture never touches your real database.
+The harness's own unit tests run with the normal suite (`pytest`, or
+`pytest tests/acceptance/` alone). The commands below are the measurement itself.
+
+Everything in fixture mode runs in a throwaway `HOME` that is removed afterwards, so the
+fixture never touches your real database. Fixture mode needs SQLite with FTS5 and the
+trigram tokenizer (SQLite 3.34 or later); without it the runner stops with an error
+instead of reporting a false regression.
 
 **Fixture (what CI runs):** build the synthetic project and compare against the baseline tag.
 

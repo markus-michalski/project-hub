@@ -73,6 +73,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
+      - name: Lint the acceptance harness (ruff)
+        run: ruff check tests/acceptance/
+
+      - name: Type check the acceptance harness (mypy)
+        env:
+          MYPYPATH: servers/project-hub-server
+        run: mypy tests/acceptance/
+
       - name: Unit tests for the acceptance harness
         run: pytest tests/acceptance/ -v
 
