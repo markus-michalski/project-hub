@@ -97,12 +97,27 @@ def test_coverage_project_not_found():
 
 
 def test_coverage_line_plural_forms(project):
+    """Plural for 0 and >1 — these strings are unchanged by the singular fix and only guard
+    that zero and many stay plural; the singular cases are guarded below."""
     for i in range(2):
         add_note(project["id"], f"N{i}", "body")
     line = project_coverage(project["id"])["line"]
     assert "2 Notizen durchsucht" in line
     assert "0 Anhänge mit lesbarem Text" in line
     assert "0 Anhänge nicht lesbar" in line
+
+
+def test_coverage_line_singular_unreadable(project):
+    """Exactly one unreadable attachment renders the singular "1 Anhang nicht lesbar"."""
+    note = add_note(project["id"], "N1", "body")
+    _set_attachments(note["id"], [
+        {"name": "scan.png", "path": "/a/scan.png", "sha256": "9" * 64,
+         "text_status": "image", "text_path": None},
+    ])
+    line = project_coverage(project["id"])["line"]
+    assert "1 Notiz durchsucht" in line
+    assert "0 Anhänge mit lesbarem Text" in line
+    assert "1 Anhang nicht lesbar (image: 1)" in line
 
 
 @pytest.mark.fts
