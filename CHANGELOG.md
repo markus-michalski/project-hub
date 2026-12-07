@@ -45,6 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skills now print the coverage line and forbid claiming absence ("keine Entscheidung",
   "nothing found") without it — a zero-hit search names the files whose text could not be
   read and says when attachment text was not searched at all (#154)
+- retrieval acceptance harness (`tests/acceptance/`): a runner that measures how often a
+  question's expected source is among the top-N search hits, comparing the current checkout
+  against the pre-epic baseline tag (run from a separate checkout) side by side and printing
+  the #154 coverage numbers; a synthetic fixture project and a dedicated CI job exercise it
+  on every push, the real question file stays outside the repo (the runner refuses an in-repo
+  path), and the procedure documents the manual Claude-level citation check (#155)
 
 ### Changed
 - `tool_search_notes` / the search skill now query the full-text index: matches in
