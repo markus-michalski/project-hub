@@ -1,6 +1,9 @@
 """Full-text search across notes and contacts."""
 from __future__ import annotations
 
+import sqlite3
+import sys
+
 from .db import db_connection
 from .search_index import FTS_TABLE, _fts_query_string, index_available
 
@@ -28,9 +31,11 @@ def search_notes(query: str, project_id: int = 0) -> list[dict]:
     A note can appear more than once — once per matching source (its own text and each
     matching attachment) — so the source is always precise.
 
+    Leading and trailing whitespace of ``query`` is ignored.
+
     Ordering is relevance first (bm25), newest note (``created_at``) as the tie-breaker —
     a change from the previous "newest first". A query shorter than three characters, or
-    any query when the full-text index is unavailable (SQLite < 3.34), uses the previous
+    any query when the full-text index is unavailable or cannot be read, uses the previous
     ``LIKE`` substring search over note title/content only, newest first; those results
     carry the same keys (``source_type`` ``"note"``, ``attachment_name`` ``None``).
     """
@@ -38,8 +43,14 @@ def search_notes(query: str, project_id: int = 0) -> list[dict]:
     if not stripped:
         return []
     if len(stripped) < _MIN_TRIGRAM_LEN or not index_available():
-        return _search_notes_like(query, project_id)
-    return _search_notes_fts(query, project_id)
+        return _search_notes_like(stripped, project_id)
+    try:
+        return _search_notes_fts(stripped, project_id)
+    except sqlite3.OperationalError as exc:
+        # Fail-closed at query time too: an index this SQLite build cannot read must never
+        # turn a search into a hard error.
+        print(f"[project-hub] WARNING: full-text search failed, using LIKE: {exc}", file=sys.stderr)
+        return _search_notes_like(stripped, project_id)
 
 
 def _search_notes_fts(query: str, project_id: int = 0) -> list[dict]:

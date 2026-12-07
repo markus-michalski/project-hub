@@ -5,24 +5,27 @@ content) and every attachment whose text was successfully extracted
 (``text_status == "extracted"``). Trigram lets a substring query match a compound word —
 "Kuendigung" finds "Kuendigungsfrist" — which the default tokenizer cannot.
 
-The index is kept in sync by the note/attachment write paths (see ``sync_note`` /
-``remove_note``, called from notes.py and attachments.py) and built once at startup for
-databases that predate it (``ensure_index``, called from ``db.init_db``).
+The index is kept in sync by the write paths (``sync_note`` / ``remove_note`` /
+``remove_project``, called from notes.py, attachments.py, projects.py and transfer.py) and
+built once at startup for databases that predate it (``ensure_index``, called from
+``db.init_db``).
 
-Fail-closed: if the running SQLite lacks FTS5 or the trigram tokenizer (SQLite < 3.34),
-the table is never created, :func:`index_available` returns ``False``, the sync hooks are
-no-ops, and callers keep using the old ``LIKE`` search (search.py; reported to the user by
-project-hub#154).
+Fail-closed: the index is only used when this SQLite build supports FTS5 with the trigram
+tokenizer (SQLite >= 3.34) *and* the table exists. Otherwise — including a database built
+on another machine and opened here with an older SQLite — :func:`index_available` returns
+``False``, the sync hooks are no-ops, and callers keep using the old ``LIKE`` search
+(search.py; reported to the user by project-hub#154). Index maintenance is best-effort: a
+failure to update the index is reported on stderr and never fails the note or attachment
+write that triggered it.
 
 One FTS5 row per source:
 
-======== =========== ========== ============= =============== =====================
-project  note_id      source_type source_ref    title           text
-======== =========== ========== ============= =============== =====================
-note     owning note 'note'      ''            note title      note content
-attach.  owning note 'attachment' attachment    attachment      extracted text
-                                  file name      file name
-======== =========== ========== ============= =============== =====================
+=========== =========== ============ ============== =============== =================
+project_id  note_id     source_type  source_ref     title           text
+=========== =========== ============ ============== =============== =================
+project     owning note ``note``     ``''``         note title      note content
+project     owning note ``attachment`` file name    file name       extracted text
+=========== =========== ============ ============== =============== =================
 
 ``project_id``/``note_id``/``source_type``/``source_ref`` are ``UNINDEXED`` (stored and
 filterable, but not tokenised), so only ``title`` and ``text`` are searchable.
@@ -31,7 +34,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from pathlib import Path
+from typing import Optional
 
 from .db import db_connection
 
@@ -54,6 +59,14 @@ _INSERT_SQL = (
     f" VALUES (?, ?, ?, ?, ?, ?)"
 )
 
+# Result of the FTS5/trigram capability probe, cached for the process: the SQLite build
+# cannot change while the server runs. None = not probed yet.
+_capable: Optional[bool] = None
+
+
+def _warn(message: str) -> None:
+    print(f"[project-hub] WARNING: {message}", file=sys.stderr)
+
 
 def fts5_trigram_available(conn: sqlite3.Connection) -> bool:
     """True if this SQLite build can create an FTS5 table with the trigram tokenizer.
@@ -70,6 +83,13 @@ def fts5_trigram_available(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def _fts_capable(conn: sqlite3.Connection) -> bool:
+    global _capable
+    if _capable is None:
+        _capable = fts5_trigram_available(conn)
+    return _capable
+
+
 def _index_exists(conn: sqlite3.Connection) -> bool:
     row = conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (FTS_TABLE,)
@@ -77,21 +97,35 @@ def _index_exists(conn: sqlite3.Connection) -> bool:
     return row is not None
 
 
+def _index_usable(conn: sqlite3.Connection) -> bool:
+    """The index can be read and written here: FTS5/trigram is supported by this SQLite
+    build and the table exists. A table created elsewhere with a newer SQLite is present
+    but unusable on an older build, so table presence alone is not enough."""
+    return _fts_capable(conn) and _index_exists(conn)
+
+
 def ensure_index(conn: sqlite3.Connection) -> bool:
     """Create the FTS index and backfill it from existing notes, once. Idempotent.
 
     Called from :func:`db.init_db` with the connection it already holds. Returns ``True``
     when the index is present afterwards (just built or already there), ``False`` when
-    FTS5/trigram is unavailable and the plugin must fall back to ``LIKE`` search.
+    FTS5/trigram is unavailable or the build failed; the plugin then falls back to ``LIKE``
+    search, and startup never fails because of the index.
 
-    Create and backfill run in one transaction, so a failure part-way leaves no
-    half-built table and the next startup retries cleanly.
+    Create and backfill run inside one explicit transaction (``BEGIN`` before the
+    ``CREATE``: the sqlite3 module would otherwise run the DDL in autocommit mode). A
+    failure part-way rolls back both, and the table is dropped as a second safeguard, so no
+    empty, half-built table can make a later start skip the backfill. The next startup
+    retries.
     """
-    if not fts5_trigram_available(conn):
+    if not _fts_capable(conn):
         return False
     if _index_exists(conn):
         return True
-    with conn:
+    if conn.in_transaction:
+        conn.commit()
+    try:
+        conn.execute("BEGIN")
         conn.execute(_CREATE_SQL)
         for row in conn.execute(
             "SELECT id, project_id, title, content, attachments FROM notes"
@@ -100,13 +134,23 @@ def ensure_index(conn: sqlite3.Connection) -> bool:
                 conn, row["project_id"], row["id"], row["title"],
                 row["content"], row["attachments"],
             )
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        _warn(f"full-text index build failed, falling back to LIKE search: {exc}")
+        try:
+            conn.execute(f"DROP TABLE IF EXISTS {FTS_TABLE}")
+            conn.commit()
+        except sqlite3.Error:
+            pass
+        return False
     return True
 
 
 def index_available() -> bool:
-    """True if the FTS index table exists; the flag callers use to pick FTS over LIKE."""
+    """True if the FTS index can be used here; the flag callers use to pick FTS over LIKE."""
     with db_connection() as conn:
-        return _index_exists(conn)
+        return _index_usable(conn)
 
 
 def _attachment_texts(attachments_json: str) -> list[tuple[str, str]]:
@@ -115,7 +159,9 @@ def _attachment_texts(attachments_json: str) -> list[tuple[str, str]]:
     Only ``text_status == "extracted"`` attachments carry text; others (images,
     unsupported, failed, empty) contribute no row. A missing or unreadable sibling is
     skipped rather than raised — an old or hand-removed file must not break indexing
-    (the repair path is project-hub#151).
+    (the repair path is project-hub#151). Text that is not valid UTF-8 (e.g. a
+    CP1252-encoded ``.md`` attachment, whose text path is the file itself) is indexed with
+    replacement characters instead of failing.
     """
     out: list[tuple[str, str]] = []
     try:
@@ -129,8 +175,8 @@ def _attachment_texts(attachments_json: str) -> list[tuple[str, str]]:
         if not text_path:
             continue
         try:
-            text = Path(text_path).read_text(encoding="utf-8")
-        except OSError:
+            text = Path(text_path).read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
             continue
         name = att.get("name") or Path(text_path).name
         out.append((name, text))
@@ -154,35 +200,57 @@ def _insert_note_rows(
 
 
 def sync_note(note_id: int) -> None:
-    """Re-index one note and all its attachments. No-op when the index is absent.
+    """Re-index one note and all its attachments. No-op when the index is not usable.
 
     Deletes the note's current rows and re-inserts them from the live DB state, so it
     serves add, update, attach and remove-attachment alike. If the note no longer exists
-    it leaves the rows deleted (equivalent to :func:`remove_note`).
+    it leaves the rows deleted (equivalent to :func:`remove_note`). Best-effort: an index
+    error is reported on stderr and never fails the write that called it.
     """
-    with db_connection() as conn:
-        if not _index_exists(conn):
-            return
-        row = conn.execute(
-            "SELECT id, project_id, title, content, attachments FROM notes WHERE id = ?",
-            (note_id,),
-        ).fetchone()
-        with conn:
-            conn.execute(f"DELETE FROM {FTS_TABLE} WHERE note_id = ?", (note_id,))
-            if row is not None:
-                _insert_note_rows(
-                    conn, row["project_id"], row["id"], row["title"],
-                    row["content"], row["attachments"],
-                )
+    try:
+        with db_connection() as conn:
+            if not _index_usable(conn):
+                return
+            row = conn.execute(
+                "SELECT id, project_id, title, content, attachments FROM notes WHERE id = ?",
+                (note_id,),
+            ).fetchone()
+            with conn:
+                conn.execute(f"DELETE FROM {FTS_TABLE} WHERE note_id = ?", (note_id,))
+                if row is not None:
+                    _insert_note_rows(
+                        conn, row["project_id"], row["id"], row["title"],
+                        row["content"], row["attachments"],
+                    )
+    except sqlite3.Error as exc:
+        _warn(f"could not update the full-text index for note {note_id}: {exc}")
 
 
 def remove_note(note_id: int) -> None:
-    """Drop a note and its attachment rows from the index. No-op when the index is absent."""
-    with db_connection() as conn:
-        if not _index_exists(conn):
-            return
-        with conn:
-            conn.execute(f"DELETE FROM {FTS_TABLE} WHERE note_id = ?", (note_id,))
+    """Drop a note and its attachment rows from the index. No-op when the index is not
+    usable; best-effort like :func:`sync_note`."""
+    try:
+        with db_connection() as conn:
+            if not _index_usable(conn):
+                return
+            with conn:
+                conn.execute(f"DELETE FROM {FTS_TABLE} WHERE note_id = ?", (note_id,))
+    except sqlite3.Error as exc:
+        _warn(f"could not remove note {note_id} from the full-text index: {exc}")
+
+
+def remove_project(project_id: int) -> None:
+    """Drop every row of a project from the index. Needed because deleting a project
+    removes its notes through ``ON DELETE CASCADE``, which never reaches the FTS table.
+    No-op when the index is not usable; best-effort like :func:`sync_note`."""
+    try:
+        with db_connection() as conn:
+            if not _index_usable(conn):
+                return
+            with conn:
+                conn.execute(f"DELETE FROM {FTS_TABLE} WHERE project_id = ?", (project_id,))
+    except sqlite3.Error as exc:
+        _warn(f"could not remove project {project_id} from the full-text index: {exc}")
 
 
 def _fts_query_string(query: str) -> str:
@@ -201,26 +269,30 @@ def search_index_rows(query: str, project_id: int = 0) -> list[dict]:
     """Low-level trigram match: the rows of the index a query hits.
 
     Returns ``[{"note_id", "source_type", "source_ref"}, ...]`` for ``query``, optionally
-    scoped to one project (``0`` = all). Empty for a blank query or when the index is
-    absent. This is the retrieval primitive; ranking, snippets and the public search API
-    build on it in project-hub#152.
+    scoped to one project (``0`` = all). Empty for a blank query, when the index is not
+    usable, or when the query fails. Ranking, snippets and the public search API build on
+    the same table in search.py.
     """
     if not query.strip():
         return []
     match = _fts_query_string(query)
-    with db_connection() as conn:
-        if not _index_exists(conn):
-            return []
-        if project_id:
-            rows = conn.execute(
-                f"SELECT note_id, source_type, source_ref FROM {FTS_TABLE}"
-                f" WHERE {FTS_TABLE} MATCH ? AND project_id = ?",
-                (match, project_id),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                f"SELECT note_id, source_type, source_ref FROM {FTS_TABLE}"
-                f" WHERE {FTS_TABLE} MATCH ?",
-                (match,),
-            ).fetchall()
-        return [dict(r) for r in rows]
+    try:
+        with db_connection() as conn:
+            if not _index_usable(conn):
+                return []
+            if project_id:
+                rows = conn.execute(
+                    f"SELECT note_id, source_type, source_ref FROM {FTS_TABLE}"
+                    f" WHERE {FTS_TABLE} MATCH ? AND project_id = ?",
+                    (match, project_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    f"SELECT note_id, source_type, source_ref FROM {FTS_TABLE}"
+                    f" WHERE {FTS_TABLE} MATCH ?",
+                    (match,),
+                ).fetchall()
+    except sqlite3.OperationalError as exc:
+        _warn(f"full-text index query failed: {exc}")
+        return []
+    return [dict(r) for r in rows]

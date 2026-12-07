@@ -1,40 +1,44 @@
 """Tests for the SQLite FTS5 full-text index (project-hub#150)."""
 from __future__ import annotations
 
+import os
 import sqlite3
 import tempfile
 from pathlib import Path
 
 import pytest
 from tools import search_index as idx_module
-from tools.attachments import attach_file, remove_attachment
-from tools.db import init_db
+from tools.attachments import attach_file, attach_files, remove_attachment
+from tools.db import db_connection, init_db
 from tools.notes import add_note, delete_note, update_note
-from tools.projects import create_project
+from tools.projects import create_project, delete_project
 from tools.search import search_notes
 from tools.search_index import index_available, search_index_rows
+from tools.transfer import export_project, import_project
 
 # See test_attachments.py: sources must live under the resolved OS temp root so the
 # path-traversal guard in attach_file() accepts them on both POSIX and Windows.
 _HOME = Path(tempfile.gettempdir()).resolve()
 
+# The real-index tests need a SQLite with FTS5 + trigram (>= 3.34). Where that is missing
+# the plugin falls back to LIKE (its own tests below), so they are skipped there (see the
+# `fts` marker in conftest.py) — except on CI, where test_fts_present_in_ci fails instead.
+requires_fts = pytest.mark.fts
 
-def _trigram_supported() -> bool:
+
+def trigram_supported() -> bool:
     conn = sqlite3.connect(":memory:")
     try:
-        conn.execute("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='trigram')")
-        return True
-    except sqlite3.OperationalError:
-        return False
+        return idx_module.fts5_trigram_available(conn)
     finally:
         conn.close()
 
 
-# The real-index tests need a SQLite with FTS5 + trigram (>= 3.34). Where that is missing
-# the plugin falls back to LIKE (its own test below), so skip rather than fail spuriously.
-requires_fts = pytest.mark.skipif(
-    not _trigram_supported(), reason="SQLite build lacks FTS5/trigram (< 3.34)"
-)
+def test_fts_present_in_ci():
+    """On CI the full-text tests must run, not silently skip: fail loudly if a runner's
+    SQLite lacks FTS5/trigram, so the feature never loses its coverage unnoticed."""
+    if os.environ.get("CI") and not trigram_supported():
+        pytest.fail("CI runner's SQLite lacks FTS5/trigram: the full-text tests would all skip")
 
 
 @pytest.fixture
@@ -222,6 +226,7 @@ def test_backfill_indexes_preexisting_notes(tmp_path, monkeypatch):
 
 def test_missing_fts5_falls_back_without_error(tmp_path, monkeypatch):
     monkeypatch.setattr(idx_module, "fts5_trigram_available", lambda conn: False)
+    monkeypatch.setattr(idx_module, "_capable", None)  # drop the probe cached by conftest
 
     # Fresh database initialised while FTS5 is "unavailable".
     db_file = tmp_path / "nofts.db"
@@ -239,3 +244,167 @@ def test_missing_fts5_falls_back_without_error(tmp_path, monkeypatch):
     # Sync hooks are no-ops (they did not raise above), and LIKE search still works.
     assert search_index_rows("fallback-term") == []
     assert len(search_notes("fallback-term")) == 1
+
+
+# ---------------------------------------------------------------------------
+# Review round 1 regressions
+# ---------------------------------------------------------------------------
+
+@requires_fts
+def test_attach_files_batch_indexes_every_attachment(project, tmp_path):
+    note = add_note(project["id"], "Batch", "body")
+    a = tmp_path / "one.md"
+    b = tmp_path / "two.md"
+    a.write_text("batch-first-term", encoding="utf-8")
+    b.write_text("batch-second-term", encoding="utf-8")
+
+    attach_files(note["id"], [str(a), str(b)], home_override=_HOME)
+
+    assert {r["source_ref"] for r in search_index_rows("batch-first-term")} == {"one.md"}
+    assert {r["source_ref"] for r in search_index_rows("batch-second-term")} == {"two.md"}
+
+
+@requires_fts
+def test_non_utf8_attachment_text_is_indexed_not_raised(project, tmp_path):
+    """A CP1252 .md attachment (text_path = the file itself) must neither abort the attach
+    nor the index sync; its text is indexed with replacement characters."""
+    note = add_note(project["id"], "Legacy encoding", "body")
+    src = tmp_path / "alt.md"
+    src.write_bytes("Die Kündigungsfrist beträgt drei Monate".encode("cp1252"))
+
+    result = attach_file(note["id"], str(src), home_override=_HOME)
+
+    assert result["text_status"] == "extracted"
+    assert note["id"] in _note_ids(search_index_rows("drei Monate"))
+
+
+def test_backfill_failure_leaves_no_table_and_is_retried(tmp_path, monkeypatch):
+    if not trigram_supported():
+        pytest.skip("needs FTS5/trigram to build the index")
+    monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
+    project = create_project("Retry")
+    note = add_note(project["id"], "Old", "retry-backfill-term")
+    with db_connection() as conn:
+        with conn:
+            conn.execute(f"DROP TABLE {idx_module.FTS_TABLE}")
+
+    original_insert = idx_module._insert_note_rows
+
+    def failing_insert(*args, **kwargs):
+        raise RuntimeError("simulated failure mid-backfill")
+
+    monkeypatch.setattr(idx_module, "_insert_note_rows", failing_insert)
+    init_db()  # must not raise
+
+    # No empty, half-built table survives that would make the next start skip the backfill.
+    with db_connection() as conn:
+        assert not idx_module._index_exists(conn)
+    assert index_available() is False
+
+    monkeypatch.setattr(idx_module, "_insert_note_rows", original_insert)
+    init_db()  # next start retries
+
+    assert note["id"] in _note_ids(search_index_rows("retry-backfill-term"))
+
+
+def test_index_table_unusable_here_falls_back_everywhere(project, tmp_path, monkeypatch):
+    """A table built elsewhere but unusable on this SQLite build: search uses LIKE and
+    every write path keeps working."""
+    note = add_note(project["id"], "Shared DB", "unusable-index-term")
+    monkeypatch.setattr(idx_module, "_capable", False)
+
+    assert index_available() is False
+    assert len(search_notes("unusable-index-term")) == 1
+    update_note(note["id"], content="still-writable-term")
+    other = add_note(project["id"], "Another", "x")
+    _attach_markdown(other["id"], tmp_path, "f.md", "attachment text")
+    remove_attachment(other["id"], "f.md")
+    delete_note(other["id"])
+    assert len(search_notes("still-writable-term")) == 1
+
+
+@requires_fts
+def test_search_falls_back_to_like_when_fts_query_fails(project, monkeypatch):
+    import sqlite3
+
+    import tools.search as search_module
+    add_note(project["id"], "Fallback", "query-time-fallback-term")
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("no such tokenizer: trigram")
+
+    monkeypatch.setattr(search_module, "_search_notes_fts", broken)
+    results = search_notes("query-time-fallback-term")
+
+    assert [r["title"] for r in results] == ["Fallback"]
+
+
+def test_sync_hooks_no_op_without_index(project, tmp_path):
+    note = add_note(project["id"], "No index", "body")
+    with db_connection() as conn:
+        with conn:
+            conn.execute(f"DROP TABLE {idx_module.FTS_TABLE}")
+
+    # None of these may raise while the index is absent.
+    update_note(note["id"], content="changed")
+    _attach_markdown(note["id"], tmp_path, "n.md", "text")
+    remove_attachment(note["id"], "n.md")
+    delete_note(note["id"])
+    assert index_available() is False
+
+
+@requires_fts
+def test_imported_notes_are_indexed(project, tmp_path):
+    add_note(project["id"], "Exported", "imported-note-term")
+    export = export_project(project["id"], str(tmp_path / "export.json"))
+    delete_project(project["slug"])
+    assert search_index_rows("imported-note-term") == []
+
+    result = import_project(export["path"])
+
+    assert result["imported"] is True
+    assert len(search_notes("imported-note-term")) == 1
+    assert len(search_index_rows("imported-note-term")) == 1
+
+
+@requires_fts
+def test_delete_project_removes_its_index_rows(project, tmp_path):
+    note = add_note(project["id"], "Gone", "deleted-project-term")
+    _attach_markdown(note["id"], tmp_path, "p.md", "deleted-project-attachment-term")
+
+    delete_project(project["slug"])
+
+    assert search_index_rows("deleted-project-term") == []
+    assert search_index_rows("deleted-project-attachment-term") == []
+
+
+def test_update_note_reindexes_only_for_indexed_fields(project, monkeypatch):
+    import tools.notes as notes_module
+    note = add_note(project["id"], "Count", "body")
+    calls: list[int] = []
+    monkeypatch.setattr(notes_module, "sync_note_to_index", lambda nid: calls.append(nid))
+
+    update_note(note["id"], note_type="decision", agenda="new agenda")
+    assert calls == []  # type/agenda are not indexed
+
+    update_note(note["id"], content="new body")
+    update_note(note["id"], title="new title")
+    assert calls == [note["id"], note["id"]]
+
+
+def test_add_note_with_source_paths_indexes_once(project, tmp_path, monkeypatch):
+    import tools.attachments as attachments_module
+    import tools.notes as notes_module
+    calls: list[int] = []
+    monkeypatch.setattr(notes_module, "sync_note_to_index", lambda nid: calls.append(nid))
+    monkeypatch.setattr(attachments_module, "sync_note_to_index", lambda nid: calls.append(nid))
+    src = tmp_path / "source.md"
+    src.write_text("source text", encoding="utf-8")
+
+    note = add_note(project["id"], "With source", "body", source_paths=[str(src)],
+                    home_override=_HOME)
+    assert calls == [note["id"]]
+
+    calls.clear()
+    plain = add_note(project["id"], "Without source", "body")
+    assert calls == [plain["id"]]

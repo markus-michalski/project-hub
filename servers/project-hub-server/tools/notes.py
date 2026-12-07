@@ -122,8 +122,11 @@ def add_note(
                 if result["failed"]:
                     note["attachment_failures"] = result["failed"]
 
-    # Index the note (and any attachments added above) for full-text search (#150).
-    sync_note_to_index(note_id)
+    # Index the note for full-text search (#150). attach_files() already re-indexed it,
+    # attachments included, when it stored at least one file; indexing again would only
+    # repeat that work.
+    if not note.get("attachments_added"):
+        sync_note_to_index(note_id)
 
     return note
 
@@ -150,7 +153,10 @@ def update_note(
             conn.execute(f"UPDATE notes SET {set_clause} WHERE id = ?", values)
         row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
 
-    sync_note_to_index(note_id)  # title/content may have changed (#150)
+    # Only title and content are indexed (#150); a type or agenda change leaves the index
+    # as it is, so the note's attachment text is not re-read for nothing.
+    if "title" in updates or "content" in updates:
+        sync_note_to_index(note_id)
     return dict(row) if row else None
 
 

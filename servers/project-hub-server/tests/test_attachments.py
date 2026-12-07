@@ -1454,6 +1454,7 @@ def test_reextract_dry_run_changes_nothing(project, note):
     assert _att_entries(note["id"]) == before_db
 
 
+@pytest.mark.fts
 def test_reextract_replaces_raw_eml_dump(project, note):
     att_dir = _get_attachments_dir(note)
     att_dir.mkdir(parents=True, exist_ok=True)
@@ -1552,9 +1553,12 @@ def test_reextract_missing_original_reported(project, note):
     assert _att_entries(note["id"]) == before  # nothing changed, no exception
 
 
-def test_reextract_skips_entries_that_already_have_status(project, note, sample_file):
-    # A normally-attached file already carries a #149 status.
-    attach_file(note["id"], str(sample_file), home_override=_HOME)
+def test_reextract_skips_entries_that_already_have_status(project, note, tmp_path):
+    # A normally-attached file already carries a settled #149 status (here: extracted).
+    src = tmp_path / "settled.md"
+    src.write_text("settled text", encoding="utf-8")
+    attach_file(note["id"], str(src), home_override=_HOME)
+    assert _att_entries(note["id"])[0]["text_status"] == "extracted"
     before = _att_entries(note["id"])
 
     result = reextract_attachments(dry_run=False)
@@ -1582,3 +1586,60 @@ def test_reextract_scoped_to_project(tmp_path, monkeypatch):
     assert {r["note_id"] for r in result["regenerated"]} == {n1["id"]}
     # p2's legacy entry is untouched.
     assert "text_status" not in _att_entries(n2["id"])[0]
+
+
+def test_reextract_entry_without_path_is_reported_not_raised(project, note, tmp_path, monkeypatch):
+    other = add_note(project["id"], "Other", "c")
+    att_dir = _get_attachments_dir(other)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    good = att_dir / "good.md"
+    good.write_text("good text", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [{"name": "broken", "size": 1}, {"name": "empty", "path": ""}])
+    _seed_legacy_attachments(other["id"], [{"name": "good.md", "path": str(good), "size": 9}])
+
+    result = reextract_attachments(dry_run=False)
+
+    assert {r["name"] for r in result["failed"]} == {"broken", "empty"}
+    # The malformed entries did not abort the sweep: the other note was still repaired.
+    assert [r["name"] for r in result["regenerated"]] == ["good.md"]
+
+
+def test_reextract_retries_failed_entry(project, note):
+    """An extraction that failed earlier (e.g. converter unavailable) is retried."""
+    att_dir = _get_attachments_dir(note)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    md = att_dir / "later.md"
+    md.write_text("readable now", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [{
+        "name": "later.md", "path": str(md), "size": md.stat().st_size,
+        "sha256": "0" * 64, "text_status": "failed", "text_path": None,
+    }])
+
+    result = reextract_attachments(dry_run=False)
+
+    assert [(r["name"], r["text_status"]) for r in result["regenerated"]] == [("later.md", "extracted")]
+    entry = _att_entries(note["id"])[0]
+    assert entry["text_status"] == "extracted"
+    assert entry["text_path"] == str(md)
+
+
+def test_reextract_failed_entry_never_touches_occupied_slot(project, note):
+    """A failed entry generated no sibling, so a file in its slot belongs to someone else."""
+    att_dir = _get_attachments_dir(note)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    pdf = att_dir / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 bytes")
+    occupant = att_dir / "scan.pdf.md"
+    occupant.write_text("hand-made notes, not generated", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [{
+        "name": "scan.pdf", "path": str(pdf), "size": pdf.stat().st_size,
+        "sha256": "0" * 64, "text_status": "failed", "text_path": None,
+    }])
+    before = _att_entries(note["id"])
+
+    result = reextract_attachments(dry_run=False)
+
+    assert occupant.read_text(encoding="utf-8") == "hand-made notes, not generated"
+    assert [r["name"] for r in result["skipped"]] == ["scan.pdf"]
+    assert result["regenerated"] == []
+    assert _att_entries(note["id"]) == before

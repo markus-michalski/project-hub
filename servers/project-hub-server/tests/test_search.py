@@ -184,6 +184,7 @@ def test_results_carry_source_and_snippet(projects):
     assert "Budget" in r["snippet"]
 
 
+@pytest.mark.fts
 def test_match_only_in_attachment_returns_attachment_source(projects, tmp_path):
     p1, _ = projects
     note = add_note(p1["id"], "Kickoff", "nothing relevant in the body")
@@ -199,6 +200,7 @@ def test_match_only_in_attachment_returns_attachment_source(projects, tmp_path):
     assert "Teilzahlungsmodell" in r["snippet"].replace("…", "")
 
 
+@pytest.mark.fts
 def test_note_and_attachment_both_match_yield_two_sources(projects, tmp_path):
     p1, _ = projects
     note = add_note(p1["id"], "Angebot", "Das Angebot liegt vor.")
@@ -211,16 +213,27 @@ def test_note_and_attachment_both_match_yield_two_sources(projects, tmp_path):
     assert all(r["id"] == note["id"] for r in results)
 
 
-def test_special_characters_do_not_raise(projects):
+def test_special_characters_are_matched_literally(projects):
     p1, _ = projects
     add_note(p1["id"], "Quotes", 'he said foo"bar and a OR b')
 
-    # Must not raise an FTS syntax error.
-    assert search_notes('foo"bar') is not None
-    assert search_notes("a OR") is not None
-    assert search_notes("name*") is not None
+    # FTS5 syntax characters are matched as literal text, never raise, and still find the note.
+    assert [r["title"] for r in search_notes('foo"bar')] == ["Quotes"]
+    assert [r["title"] for r in search_notes("a OR")] == ["Quotes"]
+    # `*` is literal, not a prefix operator: "said*" does not occur in the text.
+    assert search_notes("said*") == []
 
 
+def test_surrounding_whitespace_is_ignored(projects):
+    p1, _ = projects
+    add_note(p1["id"], "Risk Assessment", "Low risk.")
+
+    assert [r["title"] for r in search_notes("  risk  ")] == ["Risk Assessment"]
+    # Short-query (LIKE) path too: " ri " only matches once trimmed to "ri".
+    assert [r["title"] for r in search_notes(" ri ")] == ["Risk Assessment"]
+
+
+@pytest.mark.fts
 def test_ranking_relevance_then_newest(projects):
     p1, _ = projects
     # Two notes match "alpha"; the denser match should rank first regardless of age.

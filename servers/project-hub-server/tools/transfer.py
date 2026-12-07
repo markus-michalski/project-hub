@@ -12,6 +12,7 @@ from pathlib import Path
 from .db import db_connection
 from .project_links import get_links_for_project, link_project
 from .projects import _ensure_docs_path, delete_project
+from .search_index import sync_note
 
 _EXPORT_VERSION = 1
 
@@ -195,16 +196,23 @@ def import_project(json_path: str, merge_strategy: str = "skip") -> dict:
             imported_contacts += 1
 
         imported_notes = 0
+        imported_note_ids: list[int] = []
         for n in notes:
             n.pop("id", None)
             n.pop("file_path", None)  # file_path from source DB is meaningless on this machine
             n["project_id"] = new_project_id
             cols_n = ", ".join(n.keys())
             ph_n = ", ".join("?" for _ in n)
-            conn.execute(f"INSERT INTO notes ({cols_n}) VALUES ({ph_n})", list(n.values()))
+            cursor = conn.execute(f"INSERT INTO notes ({cols_n}) VALUES ({ph_n})", list(n.values()))
+            if cursor.lastrowid is not None:
+                imported_note_ids.append(cursor.lastrowid)
             imported_notes += 1
 
         conn.commit()
+
+    # Imported notes bypass add_note(), so index them here, or search cannot find them (#150).
+    for note_id in imported_note_ids:
+        sync_note(note_id)
 
     restored_links = 0
     links_not_restored: list[dict] = []

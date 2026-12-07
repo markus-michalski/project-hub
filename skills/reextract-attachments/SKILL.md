@@ -17,9 +17,11 @@ argument-hint: "[project-name]"
 Bring attachments that predate the clean extraction (#148/#149) up to date: replace raw
 MIME dumps and stale conversions with clean text, record each attachment's reading status
 and content hash, and refresh the full-text index so the text becomes searchable.
+Attachments whose extraction failed earlier are retried too.
 
 Originals are never touched. A `<name>.md` slot that is itself a real attachment (for
-example `x.pdf.md` sitting next to `x.pdf`) is never overwritten.
+example `x.pdf.md` sitting next to `x.pdf`), or that holds a file the plugin did not
+generate, is never overwritten.
 
 ## Workflow
 
@@ -36,8 +38,10 @@ Call MCP `tool_reextract_attachments(dry_run=True, project_id=<id or 0>)`.
 
 Present the result as three groups, counts first:
 - **Wird neu extrahiert** (`regenerated`): note id + attachment name.
-- **Übersprungen** (`skipped`): name + reason (the `.md` slot is a real attachment).
-- **Fehlgeschlagen** (`failed`): name + error (usually: original file missing).
+- **Übersprungen** (`skipped`): name + reason (the `.md` slot is a real attachment or holds
+  a file the plugin did not generate).
+- **Fehlgeschlagen** (`failed`): name + error (usually: original file missing, or no stored
+  path).
 
 If `regenerated` is empty, report that nothing is pending and stop — do not apply.
 
@@ -52,5 +56,6 @@ so the user can check the missing originals.
 
 ### 4. Note
 
-The index refresh happens automatically inside the tool. A second run changes nothing —
-already-processed attachments are left alone.
+The index refresh happens automatically inside the tool. A second run changes no stored
+data: settled attachments are left alone, and one whose extraction keeps failing is just
+reported again (it is retried, e.g. after the converter is installed).

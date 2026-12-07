@@ -10,6 +10,7 @@ from typing import Optional
 from .config import get_docs_root
 from .db import db_connection
 from .project_links import get_links_for_project
+from .search_index import remove_project as remove_project_from_index
 
 
 def _slugify(name: str) -> str:
@@ -177,6 +178,8 @@ def delete_project(identifier: str) -> bool:
                 )
             conn.execute("UPDATE session SET project_id = NULL WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+    # ON DELETE CASCADE removed the notes but never reaches the full-text index (#150).
+    remove_project_from_index(project_id)
     if docs_path:
         shutil.rmtree(docs_path, ignore_errors=True)
     return True

@@ -16,23 +16,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SHA-256 content hash per attachment, with a duplicate-of hint for repeated bytes (#149)
 - full-text index (SQLite FTS5, trigram tokenizer) over note titles/content and
   extracted attachment text, so a substring finds a compound word and a decision buried
-  in a mail or PDF is searchable; kept in sync on note/attachment changes, built and
-  backfilled once at startup for existing databases, and fail-closed to the old `LIKE`
-  search where FTS5/trigram is unavailable (#150)
+  in a mail or PDF is searchable; kept in sync on note/attachment changes, project import
+  and project deletion, built and backfilled once at startup for existing databases (a
+  failed build is rolled back and retried on the next start), and fail-closed to the old
+  `LIKE` search where FTS5/trigram is unavailable, including a database opened on a machine
+  with an older SQLite; updating the index never fails a note or attachment write (#150)
 - `reextract-attachments` skill and `tool_reextract_attachments` to bring attachments
   stored before the clean extraction up to date: replaces raw-dump/stale text siblings
-  with clean text, fills in reading status and SHA-256, and refreshes the index. Dry run
-  by default; never modifies an original or a `<name>.md` slot that is itself a real
-  attachment; a missing original is reported, not raised; idempotent on re-run (#151)
+  with clean text, fills in reading status and SHA-256, retries attachments whose
+  extraction failed earlier, and refreshes the index. Dry run by default; never modifies an
+  original or a `<name>.md` slot that is a real attachment or holds a file the plugin did
+  not generate; a missing original is reported, not raised; a re-run changes no stored
+  data (#151)
 
 ### Changed
 - `tool_search_notes` / the search skill now query the full-text index: matches in
   extracted attachment text are found too, each hit carries its source (note or the
   attachment's file name) and a snippet, and results are ranked by relevance (newest note
   as the tie-breaker) instead of strictly newest first. A note can appear once per matching
-  source. Queries under three characters, or any query when the index is unavailable, keep
-  the previous title/content substring search, newest first. User input is quoted so special
-  characters never cause a search error. Existing result keys are unchanged (#152)
+  source. Queries under three characters, or any query when the index is unavailable or
+  cannot be read, keep the previous title/content substring search, newest first. User input
+  is trimmed and quoted, so special characters never cause a search error. Existing result
+  keys are unchanged; the meeting-prep skill shows each note once (#152)
 
 ### Deprecated
 - Nothing yet

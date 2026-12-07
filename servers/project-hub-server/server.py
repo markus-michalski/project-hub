@@ -442,9 +442,10 @@ def tool_reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dic
     """Re-extract attachments that predate the #148/#149 extraction, safely.
 
     Regenerates stale or raw-dump text siblings and fills in the reading status, text path
-    and SHA-256 for attachments recorded before those were tracked, then refreshes the
-    full-text index. Originals are never modified, and a ``<name>.md`` slot that is itself
-    a real attachment (e.g. ``x.pdf.md`` next to ``x.pdf``) is never overwritten.
+    and SHA-256 for attachments recorded before those were tracked, retries attachments
+    whose extraction failed earlier, then refreshes the full-text index. Originals are never
+    modified, and a ``<name>.md`` slot that is itself a real attachment (e.g. ``x.pdf.md``
+    next to ``x.pdf``) or that holds a file the plugin did not generate is never overwritten.
 
     dry_run: True (default) only reports what would change — nothing is written. Pass
         False to apply. Always review a dry run first; regenerated siblings overwrite the
