@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   never a raw dump (#148)
 - record a reading status (extracted/failed/image/unsupported/empty), text path and
   SHA-256 content hash per attachment, with a duplicate-of hint for repeated bytes (#149)
+- full-text index (SQLite FTS5, trigram tokenizer) over note titles/content and
+  extracted attachment text, so a substring finds a compound word and a decision buried
+  in a mail or PDF is searchable; kept in sync on note/attachment changes, built and
+  backfilled once at startup for existing databases, and fail-closed to the old `LIKE`
+  search where FTS5/trigram is unavailable (#150)
 
 ### Changed
 - Nothing yet

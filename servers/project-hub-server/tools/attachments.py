@@ -21,6 +21,7 @@ from .db import db_connection
 from .eml_extract import EmlParseError, extract_eml_text
 from .notes import get_note
 from .projects import get_project_by_id
+from .search_index import sync_note as sync_note_to_index
 
 _SIZE_WARN_BYTES = 10 * 1024 * 1024  # 10 MB
 _HASH_CHUNK_BYTES = 64 * 1024
@@ -363,6 +364,9 @@ def attach_file(
                 (json.dumps(current), note_id),
             )
 
+    if text_status == "extracted":
+        sync_note_to_index(note_id)  # index the new attachment's text (#150)
+
     # `duplicate_of` is a transient hint, never persisted into the stored entry
     # (#149 scope: only name/path/size/sha256/text_status/text_path are keys).
     result = dict(attachment)
@@ -450,6 +454,8 @@ def attach_files(
                     "UPDATE notes SET attachments = ? WHERE id = ?",
                     (json.dumps(current), note_id),
                 )
+        # Re-index the note once for the whole batch; picks up every extracted text (#150).
+        sync_note_to_index(note_id)
 
     return {"attached": attached, "failed": failed}
 
@@ -508,3 +514,5 @@ def remove_attachment(note_id: int, file_name: str) -> None:
                 "UPDATE notes SET attachments = ? WHERE id = ?",
                 (json.dumps(updated), note_id),
             )
+
+    sync_note_to_index(note_id)  # drop the removed attachment's row from the index (#150)
