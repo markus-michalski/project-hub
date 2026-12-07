@@ -398,7 +398,7 @@ def test_remove_attachment_deletes_file(project, note, sample_file):
     info = attach_file(note["id"], str(sample_file), home_override=_HOME)
     copied_path = Path(info["path"])
 
-    remove_attachment(note["id"], "report.pdf")
+    remove_attachment(note["id"], "report.pdf", confirm=True)
 
     assert not copied_path.exists()
 
@@ -406,7 +406,7 @@ def test_remove_attachment_deletes_file(project, note, sample_file):
 def test_remove_attachment_updates_db(project, note, sample_file):
     attach_file(note["id"], str(sample_file), home_override=_HOME)
 
-    remove_attachment(note["id"], "report.pdf")
+    remove_attachment(note["id"], "report.pdf", confirm=True)
 
     updated = get_note(note["id"])
     attachments = json.loads(updated["attachments"])
@@ -424,7 +424,7 @@ def test_remove_attachment_removes_only_the_matching_disambiguated_entry(project
     r1 = attach_file(note["id"], str(dir_a / "same.txt"), home_override=_HOME)
     r2 = attach_file(note["id"], str(dir_b / "same.txt"), home_override=_HOME)
 
-    remove_attachment(note["id"], r1["name"])
+    remove_attachment(note["id"], r1["name"], confirm=True)
 
     assert not Path(r1["path"]).exists()
     assert Path(r2["path"]).exists()
@@ -441,7 +441,7 @@ def test_remove_attachment_deletes_markdown_sibling(project, note, tmp_path):
     sibling = Path(info["path"]).with_name("report.txt.md")
     assert sibling.exists()
 
-    remove_attachment(note["id"], "report.txt")
+    remove_attachment(note["id"], "report.txt", confirm=True)
 
     assert not sibling.exists()
 
@@ -451,17 +451,92 @@ def test_remove_attachment_no_sibling_present_does_not_raise(project, note, samp
     # bytes) — removal must still succeed without erroring on a missing sibling.
     attach_file(note["id"], str(sample_file), home_override=_HOME)
 
-    remove_attachment(note["id"], "report.pdf")  # must not raise
+    remove_attachment(note["id"], "report.pdf", confirm=True)  # must not raise
 
 
 def test_remove_attachment_not_found_raises(project, note):
     with pytest.raises(ValueError, match="[Nn]ot found"):
-        remove_attachment(note["id"], "missing.pdf")
+        remove_attachment(note["id"], "missing.pdf", confirm=True)
 
 
 def test_remove_attachment_note_not_found():
     with pytest.raises(ValueError, match="Note not found"):
-        remove_attachment(99999, "x.pdf")
+        remove_attachment(99999, "x.pdf", confirm=True)
+
+
+# --- remove_attachment: confirmation guard (project-hub#126) ---
+
+def test_remove_attachment_without_confirm_raises_and_keeps_everything(project, note, tmp_path):
+    f = tmp_path / "contract.txt"
+    f.write_text("signed contract")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+    sibling = Path(info["text_path"])
+
+    with pytest.raises(ValueError, match="without user confirmation"):
+        remove_attachment(note["id"], "contract.txt", confirm=False)
+
+    assert Path(info["path"]).exists()
+    assert sibling.exists()
+    assert [a["name"] for a in list_attachments(note["id"])] == ["contract.txt"]
+
+
+def test_remove_attachment_requires_confirm_argument(project, note, sample_file):
+    attach_file(note["id"], str(sample_file), home_override=_HOME)
+    with pytest.raises(TypeError):
+        remove_attachment(note["id"], "report.pdf")  # type: ignore[call-arg]
+
+
+def test_remove_attachment_confirm_is_keyword_only(project, note, sample_file):
+    attach_file(note["id"], str(sample_file), home_override=_HOME)
+    with pytest.raises(TypeError):
+        remove_attachment(note["id"], "report.pdf", True)  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("value", [1, "yes", "true", [True]])
+def test_remove_attachment_truthy_non_true_confirm_is_refused(project, note, sample_file, value):
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+    with pytest.raises(ValueError, match="without user confirmation"):
+        remove_attachment(note["id"], "report.pdf", confirm=value)
+    assert Path(info["path"]).exists()
+
+
+def test_remove_attachment_checks_confirm_before_looking_up_the_note():
+    # A missing confirmation is reported even for a note that does not exist: the guard
+    # runs before any lookup, so it can never be skipped by an error path.
+    with pytest.raises(ValueError, match="without user confirmation"):
+        remove_attachment(99999, "x.pdf", confirm=False)
+
+
+@pytest.mark.fts
+def test_remove_attachment_updates_db_and_index_before_deleting_files(project, note, tmp_path, monkeypatch):
+    # If deleting the file fails, the DB and the index must already be updated: the result is
+    # an orphaned but recoverable file, never a DB entry pointing at a deleted document.
+    from tools.search import search_notes
+
+    f = tmp_path / "decision.md"
+    f.write_text("zebraquokka decision text")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+
+    def failing_unlink(self, missing_ok=False):
+        raise OSError("simulated unlink failure")
+
+    # A scoped patch: monkeypatch.undo() would also revert the conftest's DB redirection.
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", failing_unlink)
+        with pytest.raises(OSError, match="simulated unlink failure"):
+            remove_attachment(note["id"], "decision.md", confirm=True)
+
+    assert list_attachments(note["id"]) == []
+    assert Path(info["path"]).exists()
+    assert [r for r in search_notes("zebraquokka") if r["source_type"] == "attachment"] == []
+
+
+def test_tool_remove_attachment_requires_confirm_in_its_schema():
+    from server import mcp
+
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "tool_remove_attachment")
+    assert "confirm" in tool.parameters["required"]
+    assert tool.parameters["properties"]["confirm"]["type"] == "boolean"
 
 
 # --- get_note includes attachments ---
@@ -800,7 +875,7 @@ def test_old_entry_without_keys_survives_list_and_remove(project, note, tmp_path
     listed = list_attachments(note["id"])
     assert listed == [legacy_entry]
 
-    remove_attachment(note["id"], "legacy.txt")  # must not raise
+    remove_attachment(note["id"], "legacy.txt", confirm=True)  # must not raise
     assert list_attachments(note["id"]) == []
 
 
@@ -1342,7 +1417,7 @@ def test_remove_attachment_does_not_delete_other_attachment_via_sibling_name(pro
     plain_info = attach_file(note["id"], str(plain_source), home_override=_HOME)
     assert plain_info["text_status"] == "failed"
 
-    remove_attachment(note["id"], "notes")
+    remove_attachment(note["id"], "notes", confirm=True)
 
     assert Path(md_info["path"]).exists()
     assert Path(md_info["path"]).read_text() == "echte Markdown-Datei"
@@ -1365,7 +1440,7 @@ def test_remove_attachment_legacy_entry_still_deletes_conventional_sibling(proje
                 (json.dumps([entry]), note["id"]),
             )
 
-    remove_attachment(note["id"], "alt.pdf")
+    remove_attachment(note["id"], "alt.pdf", confirm=True)
 
     assert not legacy_sibling.exists()
 

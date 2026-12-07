@@ -489,10 +489,26 @@ def _generated_sibling(entry: dict, file_path: Path) -> Optional[Path]:
     return None
 
 
-def remove_attachment(note_id: int, file_name: str) -> None:
-    """Remove an attachment by file name. Deletes the file (and its markdown
-    sibling, if one was generated) and updates the DB.
+def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
+    """Remove an attachment by file name — permanently deletes the file and its
+    generated text sibling (if any) from disk, no dry-run or trash, and updates the DB.
+
+    confirm: MUST be exactly ``True`` — keyword-only, no default, so every caller passes
+    it explicitly. Anything else raises ``ValueError`` before the note is even looked up.
+    Pass ``True`` only after showing the user the exact attachment name and getting an
+    explicit yes (project-hub#126). Attachments are often the only copy of a document:
+    project-hub#134 made preserving originals mandatory precisely because the source
+    folders get deleted after an import.
+
+    The DB and the search index/overview are updated before the files are deleted: if
+    the deletion fails, the result is an orphaned but recoverable file, never a DB entry
+    pointing at a document that no longer exists.
     """
+    if confirm is not True:
+        raise ValueError(
+            "remove_attachment was called without user confirmation (confirm=True required)"
+        )
+
     note = get_note(note_id)
     if note is None:
         raise ValueError(f"Note not found: {note_id}")
@@ -502,15 +518,7 @@ def remove_attachment(note_id: int, file_name: str) -> None:
     if match is None:
         raise ValueError(f"Attachment not found: {file_name}")
 
-    file_path = Path(match["path"])
-    if file_path.exists():
-        file_path.unlink()
-
-    sibling = _generated_sibling(match, file_path)
-    if sibling is not None and sibling.exists():
-        sibling.unlink()
-
-    updated = [a for a in current if a["name"] != file_name]
+    updated = [a for a in current if a is not match]
 
     with db_connection() as conn:
         with conn:
@@ -521,6 +529,13 @@ def remove_attachment(note_id: int, file_name: str) -> None:
 
     sync_note_to_index(note_id)  # drop the removed attachment's row from the index (#150)
     regenerate_overview(note["project_id"])  # the attachment is gone from the overview (#153)
+
+    file_path = Path(match["path"])
+    sibling = _generated_sibling(match, file_path)
+    if file_path.exists():
+        file_path.unlink()
+    if sibling is not None and sibling.exists():
+        sibling.unlink()
 
 
 def reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:

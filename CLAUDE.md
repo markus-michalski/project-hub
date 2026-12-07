@@ -97,6 +97,15 @@ Anti-Patterns section below.
   casual mid-conversation imports too, not just structured `/project-hub:add-note` runs. Real,
   unrecoverable data loss already happened this way (project-hub#134): a referenced folder was
   analyzed, summarized, and then deleted before any of it was attached.
+- **NEVER** call `tool_remove_attachment` with `confirm=True` without a named yes/no question
+  for that exact attachment, answered in a later user message (`/project-hub:edit-note` Step 5).
+  The tool deletes the file and its extracted text from disk with no undo, and an attachment is
+  often the only copy (see project-hub#134 above). It is the one tool that enforces confirmation
+  itself: `confirm` is required, has no default, and anything but `True` raises before any
+  lookup (project-hub#126). That guard mainly catches an accidental or malformed call — the same
+  actor that decides to delete also passes `confirm=True`, so the real safeguard remains the
+  skill's question. It is a deliberate, narrow exception, not a precedent: confirmation for other
+  destructive tools stays in the calling skill.
 - **NEVER** treat `/project-hub:create-testdata`, `/project-hub:reset-testdata`, or
   `/project-hub:delete-testdata` as conversational skills — they exist solely for
   skill-rollout's live-tier sandbox testing (project-hub#82), gated by
