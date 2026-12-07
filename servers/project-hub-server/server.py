@@ -13,6 +13,7 @@ from tools.attachments import (
     remove_attachment,
 )
 from tools.contacts import add_contact, delete_contact, list_contacts, list_shared_contacts, update_contact
+from tools.coverage import project_coverage
 from tools.db import init_db
 from tools.knowledge import (
     delete_knowledge,
@@ -677,6 +678,28 @@ def tool_generate_overview(project_id: int) -> dict:
     when the project does not exist.
     """
     return generate_overview(project_id)
+
+
+@mcp.tool()
+def tool_project_coverage(project_id: int) -> dict:
+    """Report what search and resume actually cover for a project (project-hub#154).
+
+    Call this before stating that a project contains nothing on a topic, or "no decision
+    yet": it distinguishes "not present" from "not searched". Print the returned "line"
+    verbatim alongside search/resume output, and name the files in "not_readable_files"
+    when a question could depend on an unread attachment.
+
+    project_id: numeric project ID (use tool_get_project to find it).
+    Returns:
+      - notes: {total, indexed}  — indexed = notes in the full-text index (0 in LIKE mode)
+      - attachments: {total, with_text, empty, not_readable, by_status}
+      - search_mode: "index" (full-text) or "like" (substring fallback, index unavailable)
+      - not_readable_files: [{note_id, note_title, name, status}] — files whose text could
+        not be read (image, failed, unsupported, unknown)
+      - line: a ready-to-print German coverage line
+      or {"error": ...} when the project does not exist.
+    """
+    return project_coverage(project_id)
 
 
 # ---------------------------------------------------------------------------

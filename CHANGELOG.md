@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   always renders identical bytes. Regenerated automatically after every note/attachment
   change and on demand via `tool_generate_overview`; a project without a docs folder is a
   clear no-op, never a crash (#153)
+- `tool_project_coverage` reports what a project's search and resume actually cover: notes
+  total vs. indexed, attachments total / with readable text / not readable (with a per-status
+  breakdown and the list of unreadable files), and whether the full-text index or the `LIKE`
+  fallback is in use, plus a ready-to-print coverage line. The search, resume and summarize
+  skills now print the coverage line and forbid claiming absence ("keine Entscheidung",
+  "nothing found") without it — a zero-hit search names the files whose text could not be
+  read and says when attachment text was not searched at all (#154)
 
 ### Changed
 - `tool_search_notes` / the search skill now query the full-text index: matches in

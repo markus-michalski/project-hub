@@ -49,6 +49,11 @@ mistake silently searches whatever project happens to have id `1`.
 Run both searches simultaneously:
 - MCP `tool_search_notes(query, project_id)`
 - MCP `tool_search_contacts(query, project_id)`
+- When the search is scoped to one project (`project_id` != 0), also MCP
+  `tool_project_coverage(project_id)` in the same batch — it tells how much was actually
+  searched, needed for step 4's coverage line and for any "nothing found" answer. Skip it
+  only for an all-projects search (`project_id=0`), where coverage is per-project; say so
+  instead if the user then asks whether a specific project is fully covered.
 
 Both results include an `id` field even though step 4's table doesn't render it — keep track of each
 result's `id` internally so a later request ("open the Kickoff note") or step 5's `/summarize`
@@ -86,8 +91,22 @@ If no results in a category → "Keine Notizen gefunden." / "Keine Kontakte gefu
 If both categories empty:
 ```
 Keine Ergebnisse für "[query]".
+[Abdeckungszeile aus tool_project_coverage — siehe unten]
 Tipp: Probiere einen kürzeren Begriff oder prüfe die Schreibweise.
 ```
+
+**Abdeckung (project-hub#154).** When the search was scoped to one project, print the
+`line` field from `tool_project_coverage(project_id)` verbatim as a "Abdeckung:"-line right
+under the results — always, not only when empty. It says how many notes were searched, by
+which engine (full-text index or the `LIKE` fallback), and how many attachments carry
+readable text versus could not be read.
+
+This matters most for a **zero-hit** search: never answer "dazu gibt es nichts" / "keine
+Entscheidung" from an empty result alone. Show the coverage line, and when
+`not_readable_files` is non-empty, name those files (file name + owning note) so the user
+knows a hit could be hiding in a file the system could not read — e.g. a scanned PDF or an
+image. If the coverage shows `search_mode` `"like"` (index unavailable), say that attachment
+text was *not* searched this run. An absence claim is only allowed together with that line.
 
 ### 5. Offer Follow-Up
 

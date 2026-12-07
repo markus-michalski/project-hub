@@ -45,6 +45,7 @@ NOT re-fetch it via `tool_get_project_by_id`. Load the rest in parallel:
   own contact list (project-hub#122: a shared contact past the first page was reported as
   unknown, risking a duplicate — see the rule below)
 - MCP `tool_list_notes(project_id)` → iterate `result["items"]` — all notes (default limit=50); if `result["total"] > 50`, note that older entries exist and suggest `/search` for deep history
+- MCP `tool_project_coverage(project_id)` → the coverage numbers for this project (project-hub#154): how many notes exist vs. how many the loaded page shows, whether the full-text index or the `LIKE` fallback is in use, and how many attachments carry readable text vs. could not be read. Used for the "Abdeckung" line in the output below and to decide whether to warn about unloaded notes
 - If `type` is NOT `generic`: MCP `tool_get_all_knowledge(project_type=<that type value>)` — loads
   the full content of every knowledge file for that type in one call
 
@@ -98,12 +99,26 @@ Present the full project context clearly:
 ### Docs-Ordner
 [docs_path]
 
+### Abdeckung  ← from tool_project_coverage
+[the coverage `line` verbatim]
+[if total notes > the loaded page (default 50): "Es sind [total] Notizen gespeichert, geladen
+sind die [N] neuesten. Für ältere Inhalte `/search` nutzen — nicht aus den geladenen Notizen
+auf Abwesenheit schließen."]
+[if not_readable_files is non-empty: "Nicht lesbare Anhänge: [file — note], … — ein relevanter
+Inhalt könnte darin stecken."]
+
 ### Knowledge Base  ← only if `type` != generic AND knowledge files exist
 [List: topic — title]
 
 ---
 Was soll ich tun?
 ```
+
+**Abdeckung & Abwesenheit (project-hub#154).** The loaded note list is only the newest page
+(default 50). For any question about older content, or whether the project contains something
+on a topic, run `/search` — do **not** answer from the loaded notes alone, and never state
+"dazu gibt es nichts" without the coverage line. When `tool_project_coverage` reports
+`search_mode` `"like"`, attachment text is not being searched; say so before any absence claim.
 
 ## Knowledge Auto-Load
 

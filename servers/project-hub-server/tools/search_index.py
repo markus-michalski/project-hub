@@ -198,6 +198,23 @@ def index_available() -> bool:
         return _index_usable(conn)
 
 
+def count_indexed_notes(project_id: int) -> int:
+    """How many of a project's notes are present in the full-text index (project-hub#154).
+
+    Returns ``0`` when the index is not usable here (an older SQLite build, no table, or a
+    stale index) — the search then falls back to ``LIKE`` over note title/content, so no note
+    is served from the index. Counts only ``note`` rows, not the per-attachment rows.
+    """
+    with db_connection() as conn:
+        if not _index_usable(conn):
+            return 0
+        row = conn.execute(
+            f"SELECT COUNT(*) FROM {FTS_TABLE} WHERE project_id = ? AND source_type = 'note'",
+            (project_id,),
+        ).fetchone()
+    return int(row[0]) if row else 0
+
+
 def _attachment_texts(attachments_json: str) -> list[tuple[str, str]]:
     """``(attachment name, extracted text)`` for every attachment with readable text.
 
