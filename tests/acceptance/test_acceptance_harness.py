@@ -9,6 +9,7 @@ command-line entry point.
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 from pathlib import Path
 
@@ -21,6 +22,26 @@ import run_acceptance
 
 CURRENT_SERVER_DIR = str(
     Path(__file__).resolve().parents[2] / "servers" / "project-hub-server"
+)
+
+
+def _trigram_supported() -> bool:
+    """True if this Python's SQLite has FTS5 with the trigram tokenizer (>= 3.34)."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute("CREATE VIRTUAL TABLE t USING fts5(x, tokenize='trigram')")
+        return True
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        conn.close()
+
+
+# Tests whose answers are reachable only through the full-text index. They skip on an older
+# SQLite; CI still notices such a runner, because the fixture run itself then exits with an
+# error.
+requires_fts = pytest.mark.skipif(
+    not _trigram_supported(), reason="SQLite build lacks FTS5/trigram (< 3.34)"
 )
 
 
@@ -113,6 +134,7 @@ def test_measure_counts_hits():
 
 # --- end-to-end fixture + current search --------------------------------------------
 
+@requires_fts
 def test_fixture_current_search_finds_every_expected_source(monkeypatch, tmp_path):
     acc_runner.use_home(monkeypatch, tmp_path)
     from tools.db import init_db
@@ -283,6 +305,7 @@ def test_evaluate_finds_phrase_in_full_attachment_text_beyond_snippet():
     assert outcome.phrase_hit is True
 
 
+@requires_fts
 def test_attachment_text_reads_the_whole_extracted_attachment(monkeypatch, tmp_path):
     acc_runner.use_home(monkeypatch, tmp_path)
     from tools.db import init_db
@@ -302,6 +325,33 @@ def test_attachment_text_is_empty_for_a_note_hit():
     assert acc_runner.attachment_text(_result("note", None, title="a note")) == ""
 
 
+def _attachment_hit(name: str) -> dict:
+    hit = _result("attachment", name)
+    hit["id"] = 1
+    return hit
+
+
+def test_attachment_text_is_empty_when_the_text_file_is_gone(monkeypatch, tmp_path):
+    import tools.attachments as attachments
+
+    gone = tmp_path / "gone.md"
+    monkeypatch.setattr(
+        attachments, "list_attachments", lambda note_id: [{"name": "a.pdf", "text_path": str(gone)}]
+    )
+    assert acc_runner.attachment_text(_attachment_hit("a.pdf")) == ""
+
+
+def test_attachment_text_is_empty_when_no_entry_matches(monkeypatch, tmp_path):
+    import tools.attachments as attachments
+
+    other = tmp_path / "other.md"
+    other.write_text("text of another attachment", encoding="utf-8")
+    monkeypatch.setattr(
+        attachments, "list_attachments", lambda note_id: [{"name": "other.pdf", "text_path": str(other)}]
+    )
+    assert acc_runner.attachment_text(_attachment_hit("a.pdf")) == ""
+
+
 # --- command line -----------------------------------------------------------------------
 
 def _home_and_tmp(monkeypatch, tmp_path) -> Path:
@@ -314,6 +364,7 @@ def _home_and_tmp(monkeypatch, tmp_path) -> Path:
     return temp_root
 
 
+@requires_fts
 def test_cli_fixture_reaches_full_hit_rate_and_removes_its_temp_home(monkeypatch, tmp_path, capsys):
     temp_root = _home_and_tmp(monkeypatch, tmp_path)
     assert run_acceptance.main(["--fixture"]) == 0
@@ -347,6 +398,18 @@ def test_cli_malformed_question_file_is_a_clean_error(monkeypatch, tmp_path, cap
     bad.write_text(json.dumps(["not an object"]), encoding="utf-8")
     assert run_acceptance.main(["--questions", str(bad), "--project-id", "1"]) == 2
     assert "JSON object" in capsys.readouterr().err
+
+
+@requires_fts
+def test_cli_broken_baseline_checkout_is_a_clean_error(monkeypatch, tmp_path, capsys):
+    _home_and_tmp(monkeypatch, tmp_path)
+    checkout = tmp_path / "broken-baseline"
+    tools_dir = checkout / "servers" / "project-hub-server" / "tools"
+    tools_dir.mkdir(parents=True)
+    (tools_dir / "__init__.py").write_text("", encoding="utf-8")
+    (tools_dir / "search.py").write_text("def other():\n    return []\n", encoding="utf-8")
+    assert run_acceptance.main(["--fixture", "--baseline-path", str(checkout)]) == 2
+    assert "baseline search subprocess failed" in capsys.readouterr().err
 
 
 def test_cli_baseline_path_without_server_dir_fails(monkeypatch, tmp_path, capsys):
