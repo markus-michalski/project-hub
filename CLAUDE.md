@@ -114,8 +114,10 @@ Anti-Patterns section below.
   malformed call — the same actor that decides to delete also passes `confirm=true`, so the real
   safeguard remains the skill's question. The exception covers only tools that destroy
   attachments; confirmation for other destructive tools stays in the calling skill.
-  `tool_delete_note` takes no `confirm`: it refuses while the note still has attachments and names
-  them, so they go through `tool_remove_attachment` first (project-hub#164).
+  `tool_delete_note` takes no `confirm`: it refuses while the note still has attachments that
+  exist and that only it points at, and names them, so they go through `tool_remove_attachment`
+  first (project-hub#164). `tool_remove_attachment` never deletes a file another note still
+  points at; it reports such files under `kept_referenced_files`.
 - **NEVER** treat `/project-hub:create-testdata`, `/project-hub:reset-testdata`, or
   `/project-hub:delete-testdata` as conversational skills — they exist solely for
   skill-rollout's live-tier sandbox testing (project-hub#82), gated by

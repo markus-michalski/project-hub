@@ -5,10 +5,13 @@ Provides persistent project management: projects, contacts, notes, and session t
 from __future__ import annotations
 
 import functools
+import inspect
+import logging
 from typing import Any, Callable, TypeVar, cast
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.types import ToolAnnotations
 from pydantic import StrictBool
 from tools.attachments import (
     attach_file,
@@ -65,24 +68,36 @@ mcp = MCPServer("project-hub-mcp")
 # Every other exception stays hidden (project-hub#165).
 _ANTICIPATED_ERRORS = (ValueError, OSError)
 
+# The SDK logs a ToolError at INFO without a traceback. A real bug that happens to raise
+# ValueError/OSError would lose it, so the original is logged here with its traceback.
+_log = logging.getLogger("project-hub-mcp")
+
+# Tools that delete stored data or files for good.
+_DESTRUCTIVE = ToolAnnotations(destructive_hint=True)
+
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 
-def _tool() -> Callable[[_F], _F]:
-    """Register a tool like ``@mcp.tool()``, passing anticipated error reasons through."""
+def _tool(annotations: ToolAnnotations | None = None) -> Callable[[_F], _F]:
+    """Register a tool like ``@mcp.tool()``, passing anticipated error reasons through.
+
+    Sync tools only: an ``async def`` would return a coroutine past the error handling.
+    """
 
     def decorator(fn: _F) -> _F:
+        if inspect.iscoroutinefunction(fn):
+            raise TypeError(f"{fn.__name__}: _tool() does not support async tools")
+
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 return fn(*args, **kwargs)
-            except ToolError:
-                raise
             except _ANTICIPATED_ERRORS as exc:
+                _log.info("%s refused: %s", fn.__name__, exc, exc_info=True)
                 raise ToolError(str(exc)) from exc
 
         wrapper.__project_hub_tool__ = True  # type: ignore[attr-defined]
-        mcp.tool()(wrapper)
+        mcp.tool(annotations=annotations)(wrapper)
         return cast(_F, wrapper)
 
     return decorator
@@ -195,7 +210,7 @@ def tool_update_project(
     return update_project(identifier, **fields)
 
 
-@_tool()
+@_tool(annotations=_DESTRUCTIVE)
 def tool_delete_project(identifier: str, confirm: StrictBool) -> bool:
     """Delete ANY project by slug or name — general-purpose, IRREVERSIBLE, no
     built-in scope restriction to test/sandbox data.
@@ -203,7 +218,8 @@ def tool_delete_project(identifier: str, confirm: StrictBool) -> bool:
     confirm: MUST be the JSON boolean true — no default, every caller passes it
     explicitly. Strings or numbers such as "yes", "true" or 1 are rejected, and false
     raises before the project is looked up (project-hub#163). Pass true only after the
-    user named this project in an explicit yes, given in a message after the question.
+    user named this project in an explicit yes, given in a message after the question —
+    or, for zz-sandbox- targets only, after /project-hub:delete-testdata's prefix gate.
 
     Cascades to its non-shared contacts, notes, and project links; clears the
     active session and removes the project's docs folder from disk, attachments
@@ -336,7 +352,7 @@ def tool_update_contact(
     return update_contact(contact_id, force=force, **fields)
 
 
-@_tool()
+@_tool(annotations=_DESTRUCTIVE)
 def tool_delete_contact(contact_id: int) -> bool:
     """Delete a contact by ID."""
     return delete_contact(contact_id)
@@ -405,7 +421,7 @@ def tool_update_note(
     return update_note(note_id, title, content, note_type, agenda)
 
 
-@_tool()
+@_tool(annotations=_DESTRUCTIVE)
 def tool_delete_note(note_id: int) -> bool:
     """Delete a note by ID. Returns false if the note does not exist.
 
@@ -472,7 +488,7 @@ def tool_list_attachments(note_id: int) -> list[dict]:
     return list_attachments(note_id)
 
 
-@_tool()
+@_tool(annotations=_DESTRUCTIVE)
 def tool_remove_attachment(note_id: int, file_name: str, confirm: StrictBool) -> dict:
     """Remove an attachment from a note by file name — IRREVERSIBLE.
 
@@ -486,9 +502,13 @@ def tool_remove_attachment(note_id: int, file_name: str, confirm: StrictBool) ->
     (see /project-hub:edit-note). Attachments are often the only copy of a document.
     Raises ValueError if the note or attachment is not found, and OSError naming the
     path(s) left on disk if a file cannot be deleted (the note no longer references it).
+
+    A file another note still points at (e.g. a note imported with the same entries) is
+    kept and only this reference removed; such paths come back in
+    "kept_referenced_files" (empty otherwise).
     """
-    remove_attachment(note_id, file_name, confirm=confirm)
-    return {"removed": file_name}
+    result = remove_attachment(note_id, file_name, confirm=confirm)
+    return {"removed": file_name, **result}
 
 
 @_tool()
@@ -592,7 +612,7 @@ def tool_save_knowledge(project_type: str, topic: str, content: str) -> dict:
     return save_knowledge(project_type, topic, content)
 
 
-@_tool()
+@_tool(annotations=_DESTRUCTIVE)
 def tool_delete_knowledge(project_type: str, topic: str) -> bool:
     """Delete a knowledge file. Returns True if deleted, False if not found."""
     return delete_knowledge(project_type, topic)
@@ -641,7 +661,7 @@ def tool_create_project_type(
     return create_project_type(name, description, phases, contacts)
 
 
-@_tool()
+@_tool(annotations=_DESTRUCTIVE)
 def tool_delete_project_type(type_name: str) -> dict:
     """Delete a custom project type.
 
@@ -774,7 +794,7 @@ def tool_export_project(project_id: int, output_path: str = "") -> dict:
     return export_project(project_id, output_path)
 
 
-@_tool()
+@_tool(annotations=_DESTRUCTIVE)
 def tool_import_project(
     json_path: str, merge_strategy: str = "skip", confirm: StrictBool = False
 ) -> dict:

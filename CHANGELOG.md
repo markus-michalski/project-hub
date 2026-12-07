@@ -87,11 +87,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tool errors now reach the model with their reason ("File not found: …", "Note not found:
   …", the paths of files that could not be deleted) instead of only "Error executing tool
   <name>". Every tool turns an anticipated `ValueError` or `OSError` into a tool error with
-  the same text; other exceptions stay hidden as before (#165)
+  the same text; other exceptions stay hidden as before and the original is logged with
+  its traceback. Tools that delete data for good carry the MCP `destructiveHint`
+  annotation (#165)
 - Deleting a note no longer leaves its attachment files on disk with nothing pointing at
-  them. `tool_delete_note` refuses while the note still has attachments and names them;
-  remove them first with `tool_remove_attachment`, which asks for confirmation. Notes
-  without attachments are deleted as before (#164)
+  them. `tool_delete_note` refuses while the note still has attachments whose file exists
+  and that no other note points at, and names them; remove them first with
+  `tool_remove_attachment` after confirming each one. Notes without such attachments are
+  deleted as before (#164)
+- Importing a project no longer copies the notes' attachment entries: they pointed at the
+  source project's files, and removing such an attachment from the imported note deleted
+  the original. `tool_remove_attachment` now never deletes a file another note still points
+  at; it drops only the reference and lists the file under `kept_referenced_files` (#164)
 
 ### Security
 - Nothing yet

@@ -234,7 +234,9 @@ combined with the imported data.
      this DB yet). Also note: attachments/docs are not part of the export (Phase 1 scope, same as
      Step 8) — the imported project starts with no docs folder and no files, even if the source
      project had some.
-   - If `imported` is false (e.g. `skip` hit an existing slug): tell the user plainly that the import
+   - If `imported` is false (e.g. `skip` hit an existing slug) — not for the preliminary `skip`
+     call of an `overwrite` choice, whose conflict is handled only by the question in step 3:
+     tell the user plainly that the import
      was skipped/aborted and why, and ask whether they want to retry with `rename` or `overwrite`
      instead — never retry automatically. A retry with `overwrite` still needs the named question
      from step 3 and a later yes before `confirm=true` is passed.

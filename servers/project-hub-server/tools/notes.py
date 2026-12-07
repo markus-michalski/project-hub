@@ -167,14 +167,46 @@ def update_note(
     return dict(row) if row else None
 
 
+def paths_referenced_by_other_notes(note_id: int) -> set[str]:
+    """Every attachment file path that a note other than ``note_id`` points at.
+
+    Covers the stored ``path`` and ``text_path`` of each entry, and for legacy entries
+    (no ``text_status``) the conventional ``<path>.md`` sibling. Notes imported before
+    the #164 review carry the source note's entries, absolute paths included, so two
+    notes can point at the same file: such a file must not be deleted for one of them.
+    """
+    with db_connection() as conn:
+        rows = conn.execute(
+            "SELECT attachments FROM notes WHERE id != ?", (note_id,)
+        ).fetchall()
+    referenced: set[str] = set()
+    for row in rows:
+        try:
+            entries = json.loads(row["attachments"] or "[]")
+        except ValueError:
+            continue
+        for entry in entries:
+            path = entry.get("path")
+            if path:
+                referenced.add(path)
+                if "text_status" not in entry:
+                    referenced.add(path + ".md")
+            text_path = entry.get("text_path")
+            if text_path:
+                referenced.add(text_path)
+    return referenced
+
+
 def delete_note(note_id: int) -> bool:
     """Delete a note, its index rows and its companion ``.md`` file.
 
-    Refuses with ``ValueError`` while the note still has attachments, naming them
-    (project-hub#164): deleting the row would leave the files on disk with nothing
-    pointing at them, and an attachment is often the only copy of a document. Remove
-    them first with ``remove_attachment``, which needs an explicit confirmation (#126).
-    Returns False if the note does not exist.
+    Refuses with ``ValueError`` while the note still has attachments whose file exists
+    and that no other note points at, naming them (project-hub#164): deleting the row
+    would leave those files on disk with nothing pointing at them, and an attachment is
+    often the only copy of a document. They are removed first with ``remove_attachment``
+    after the user confirmed each one by name (#126). Entries whose file is missing or
+    still referenced by another note are dropped with the row; their files are not
+    touched. Returns False if the note does not exist.
     """
     note = get_note(note_id)
     if not note:
@@ -182,17 +214,40 @@ def delete_note(note_id: int) -> bool:
 
     attachments = json.loads(note.get("attachments") or "[]")
     if attachments:
-        names = ", ".join(f"'{a.get('name')}'" for a in attachments)
-        raise ValueError(
-            f"Note {note_id} still has {len(attachments)} attachment(s): {names}. Deleting it "
-            "would leave these files on disk with nothing pointing at them. Remove each one "
-            "first with tool_remove_attachment (it asks for confirmation), then delete the note."
-        )
+        shared = paths_referenced_by_other_notes(note_id)
+        owned = [
+            a
+            for a in attachments
+            if a.get("path") and a["path"] not in shared and Path(a["path"]).exists()
+        ]
+        if owned:
+            names = ", ".join(f"'{a.get('name')}'" for a in owned)
+            raise ValueError(
+                f"Note {note_id} still has {len(owned)} attachment(s): {names}. Deleting it "
+                "would leave these files on disk with nothing pointing at them. Remove each "
+                "one first with tool_remove_attachment, after the user confirmed that exact "
+                "attachment by name (/project-hub:edit-note Step 5), then delete the note."
+            )
 
     with db_connection() as conn:
         with conn:
-            result = conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+            # Only delete the row as it was checked above: an attachment added in between
+            # (a parallel tool call) must not be dropped with it.
+            result = conn.execute(
+                "DELETE FROM notes WHERE id = ? AND attachments IS ?",
+                (note_id, note.get("attachments")),
+            )
+            still_there = (
+                result.rowcount == 0
+                and conn.execute("SELECT 1 FROM notes WHERE id = ?", (note_id,)).fetchone()
+                is not None
+            )
         deleted = result.rowcount > 0
+    if still_there:
+        raise ValueError(
+            f"Note {note_id} changed while it was being deleted (an attachment was added); "
+            "nothing was deleted. Check its attachments and try again."
+        )
 
     if deleted:
         remove_note_from_index(note_id)  # drop its rows from the full-text index (#150)

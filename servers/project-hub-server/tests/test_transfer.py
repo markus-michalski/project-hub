@@ -382,19 +382,22 @@ def _call_tool(name, arguments):
 
 @pytest.mark.parametrize("value", ["yes", "true", 1, False])
 def test_tool_import_overwrite_refuses_anything_but_true_through_mcp(populated_project, tmp_path, value):
-    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
     from tools.projects import get_project
 
     marker = _attachment_marker(populated_project)
     dest = str(tmp_path / "export.json")
     export_project(populated_project["id"], dest)
 
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError) as excinfo:
         _call_tool(
             "tool_import_project",
             {"json_path": dest, "merge_strategy": "overwrite", "confirm": value},
         )
 
+    # A deliberate refusal naming confirm, never a hidden crash.
+    assert not isinstance(excinfo.value, UnexpectedToolError)
+    assert "confirm" in str(excinfo.value)
     assert get_project(populated_project["slug"])["id"] == populated_project["id"]
     assert marker.exists()
 
@@ -416,3 +419,45 @@ def test_tool_import_overwrite_with_confirm_true_replaces_the_project(
 
     assert get_project(populated_project["slug"])["id"] != populated_project["id"]
     assert not marker.exists()
+
+
+def test_import_overwrite_without_confirm_is_refused_before_the_file_is_read(tmp_path):
+    with pytest.raises(ValueError, match="confirm=True"):
+        import_project(str(tmp_path / "missing.json"), merge_strategy="overwrite")
+
+
+# ---------------------------------------------------------------------------
+# Imported notes carry no attachment entries: the export holds no binaries, and the
+# stored paths point at the source project's files (project-hub#164 review).
+# ---------------------------------------------------------------------------
+
+
+def test_imported_notes_do_not_reference_the_source_projects_files(tmp_path, monkeypatch):
+    import tempfile
+    from pathlib import Path
+
+    from tools.attachments import list_attachments
+    from tools.notes import list_notes
+
+    monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
+    source = create_project("Alpha")
+    original = tmp_path / "src" / "contract.txt"
+    original.parent.mkdir()
+    original.write_text("the only copy")
+    note = add_note(
+        source["id"],
+        "With file",
+        "body",
+        source_paths=[str(original)],
+        home_override=Path(tempfile.gettempdir()).resolve(),
+    )
+    stored = Path(note["attachments_added"][0]["path"])
+
+    dest = str(tmp_path / "export.json")
+    export_project(source["id"], dest)
+    result = import_project(dest, merge_strategy="rename")
+
+    imported_notes = list_notes(result["project_id"])["items"]
+    assert len(imported_notes) == 1
+    assert list_attachments(imported_notes[0]["id"]) == []
+    assert stored.exists()

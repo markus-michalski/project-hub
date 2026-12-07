@@ -208,6 +208,10 @@ def import_project(json_path: str, merge_strategy: str = "skip", *, confirm: boo
         for n in notes:
             n.pop("id", None)
             n.pop("file_path", None)  # file_path from source DB is meaningless on this machine
+            # The export holds no attachment binaries, and the stored entries carry absolute
+            # paths of the source project's files: an imported note pointing at them could
+            # delete the original's only copy through remove_attachment (#164 review).
+            n["attachments"] = "[]"
             n["project_id"] = new_project_id
             cols_n = ", ".join(n.keys())
             ph_n = ", ".join("?" for _ in n)

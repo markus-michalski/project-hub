@@ -196,6 +196,36 @@ def test_delete_testdata_prefix_gate_precedes_any_tool_call():
     )
 
 
+def test_delete_testdata_confirms_only_after_the_prefix_gate():
+    """Regression guard (project-hub#163): tool_delete_project refuses without
+    confirm=true, and delete-testdata may only pass it after its zz-sandbox- gate."""
+    body = (SKILLS_DIR / "delete-testdata" / "SKILL.md").read_text(encoding="utf-8")
+
+    gate_pos = body.find("Prefix gate")
+    call_pos = body.find("tool_delete_project(target, confirm=true)")
+
+    assert call_pos != -1, "delete-testdata must call tool_delete_project(target, confirm=true)"
+    assert gate_pos < call_pos
+
+
+def test_compose_overwrite_asks_a_named_question_before_confirming():
+    """Regression guard (project-hub#163): an overwrite import deletes the existing
+    project with its attachments. The compose skill must try skip first, then ask the
+    named yes/no question, and pass confirm=true only after it."""
+    body = (SKILLS_DIR / "compose" / "SKILL.md").read_text(encoding="utf-8")
+
+    skip_pos = body.find('merge_strategy="skip"')
+    question_pos = body.find("Wirklich überschreiben? (ja/nein)")
+    confirm_pos = body.find('merge_strategy="overwrite", confirm=true')
+
+    assert skip_pos != -1, "compose must try merge_strategy=\"skip\" before overwriting"
+    assert question_pos != -1, "compose must ask the named overwrite question"
+    assert confirm_pos != -1, "compose must pass confirm=true for overwrite"
+    assert skip_pos < question_pos < confirm_pos
+    flat = " ".join(body.split())
+    assert "choosing `overwrite` in step 2 does not count as the yes" in flat
+
+
 def test_status_update_identifier_must_be_slug_not_project_id():
     """Regression guard: status's update step must document that
     tool_update_project(identifier, ...) needs the project's slug/name — never the numeric

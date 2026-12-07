@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 from .db import db_connection
 from .eml_extract import EmlParseError, extract_eml_text
-from .notes import get_note
+from .notes import get_note, paths_referenced_by_other_notes
 from .overview import regenerate_overview
 from .projects import get_project_by_id
 from .search_index import sync_note as sync_note_to_index
@@ -489,7 +489,7 @@ def _generated_sibling(entry: dict, file_path: Path) -> Optional[Path]:
     return None
 
 
-def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
+def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> dict:
     """Remove an attachment by file name — permanently deletes the file and its
     generated text sibling (if any) from disk, no dry-run or trash, and updates the DB.
 
@@ -504,6 +504,10 @@ def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
     the deletion fails, the result is an orphaned but recoverable file, never a DB entry
     pointing at a document that no longer exists. A file that cannot be deleted raises
     ``OSError`` naming the path(s) left on disk; the note no longer references them.
+
+    A file another note still points at is not deleted, only this note's reference:
+    returns ``{"kept_referenced_files": [...]}`` with those paths (empty when every file
+    belonged to this note alone).
     """
     if confirm is not True:
         raise ValueError(
@@ -533,11 +537,18 @@ def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
     sync_note_to_index(note_id)  # drop the removed attachment's row from the index (#150)
     regenerate_overview(note["project_id"])  # the attachment is gone from the overview (#153)
 
+    # A file another note still points at (an import before the #164 review copied the
+    # source note's entries, paths included) belongs to that note: only the reference goes.
+    shared = paths_referenced_by_other_notes(note_id)
     file_path = Path(match["path"])
     sibling = _generated_sibling(match, file_path)
+    kept: list[str] = []
     leftovers: list[str] = []
     for path in (file_path, sibling):
         if path is None or not path.exists():
+            continue
+        if str(path) in shared:
+            kept.append(str(path))
             continue
         try:
             path.unlink()
@@ -548,6 +559,7 @@ def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
             f"Attachment '{file_name}' was removed from the note, but these files could not "
             f"be deleted and remain on disk: {'; '.join(leftovers)}"
         )
+    return {"kept_referenced_files": kept}
 
 
 def reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:

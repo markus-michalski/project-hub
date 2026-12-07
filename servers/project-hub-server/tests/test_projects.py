@@ -481,13 +481,16 @@ def _call_tool(name, arguments):
 
 @pytest.mark.parametrize("value", ["yes", "true", "1", 1, "on", False])
 def test_tool_delete_project_refuses_anything_but_true_through_mcp(tmp_path, monkeypatch, value):
-    from mcp.server.mcpserver.exceptions import ToolError
+    from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
     project, marker = _project_with_docs(tmp_path, monkeypatch)
 
-    with pytest.raises(ToolError):
+    with pytest.raises(ToolError) as excinfo:
         _call_tool("tool_delete_project", {"identifier": project["slug"], "confirm": value})
 
+    # A deliberate refusal naming confirm, never a hidden crash.
+    assert not isinstance(excinfo.value, UnexpectedToolError)
+    assert "confirm" in str(excinfo.value)
     assert get_project(project["slug"]) is not None
     assert marker.exists()
 
