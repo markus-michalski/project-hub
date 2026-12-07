@@ -107,11 +107,54 @@ def test_the_wrapper_refuses_async_tools():
         _server()._tool()(tool_async_example)
 
 
-@pytest.mark.parametrize(
-    "name",
-    ["tool_delete_project", "tool_import_project", "tool_remove_attachment", "tool_delete_note"],
-)
-def test_destructive_tools_are_annotated_as_destructive(name):
-    tool = next(t for t in _server().mcp._tool_manager.list_tools() if t.name == name)
-    assert tool.annotations is not None
-    assert tool.annotations.destructive_hint is True
+_DESTRUCTIVE_EXTRA = {"tool_import_project", "tool_remove_attachment"}
+
+# Tools that only read: no DB write, no file or folder created (list_docs and the knowledge
+# reads create empty folders, so they stay unannotated).
+_READ_ONLY = {
+    "tool_get_session",
+    "tool_list_projects",
+    "tool_get_project",
+    "tool_get_project_by_id",
+    "tool_list_contacts",
+    "tool_list_shared_contacts",
+    "tool_list_notes",
+    "tool_get_note",
+    "tool_list_attachments",
+    "tool_search_notes",
+    "tool_search_contacts",
+    "tool_list_project_types",
+    "tool_get_project_type",
+    "tool_get_project_template",
+    "tool_project_coverage",
+}
+
+
+def _tools():
+    return {t.name: t for t in _server().mcp._tool_manager.list_tools()}
+
+
+def test_destructive_tools_are_annotated_as_destructive():
+    tools = _tools()
+    destructive = {n for n in tools if n.startswith("tool_delete_")} | _DESTRUCTIVE_EXTRA
+    assert len(destructive) >= 7
+    for name in sorted(destructive):
+        annotations = tools[name].annotations
+        assert annotations is not None, name
+        assert annotations.destructive_hint is True, name
+        assert annotations.read_only_hint is not True, name
+
+
+def test_read_only_tools_are_annotated_as_read_only():
+    # destructiveHint defaults to true for every tool that is not read-only, so the
+    # read-only marks are what lets a client tell the destructive tools apart.
+    tools = _tools()
+    assert _READ_ONLY <= set(tools)
+    for name in sorted(_READ_ONLY):
+        annotations = tools[name].annotations
+        assert annotations is not None, name
+        assert annotations.read_only_hint is True, name
+    others = set(tools) - _READ_ONLY
+    for name in sorted(others):
+        annotations = tools[name].annotations
+        assert annotations is None or annotations.read_only_hint is not True, name

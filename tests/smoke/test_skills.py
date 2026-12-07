@@ -204,6 +204,7 @@ def test_delete_testdata_confirms_only_after_the_prefix_gate():
     gate_pos = body.find("Prefix gate")
     call_pos = body.find("tool_delete_project(target, confirm=true)")
 
+    assert gate_pos != -1, "delete-testdata must keep its 'Prefix gate' step"
     assert call_pos != -1, "delete-testdata must call tool_delete_project(target, confirm=true)"
     assert gate_pos < call_pos
 

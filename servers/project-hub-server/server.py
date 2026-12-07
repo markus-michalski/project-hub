@@ -72,8 +72,12 @@ _ANTICIPATED_ERRORS = (ValueError, OSError)
 # ValueError/OSError would lose it, so the original is logged here with its traceback.
 _log = logging.getLogger("project-hub-mcp")
 
-# Tools that delete stored data or files for good.
+# Per the MCP spec destructiveHint defaults to true for every tool not marked read-only,
+# so the read-only marks are what lets a client tell the deleting tools apart. Read-only
+# means no DB write and no file or folder created (list_docs and the knowledge reads create
+# empty folders, so they stay unmarked).
 _DESTRUCTIVE = ToolAnnotations(destructive_hint=True)
+_READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -107,7 +111,7 @@ def _tool(annotations: ToolAnnotations | None = None) -> Callable[[_F], _F]:
 # Session
 # ---------------------------------------------------------------------------
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_get_session() -> dict:
     """Get current session — which project is active, last used skill."""
     return get_session()
@@ -129,7 +133,7 @@ def tool_clear_session() -> dict:
 # Projects
 # ---------------------------------------------------------------------------
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_list_projects(status: str = "", limit: int = 50, offset: int = 0) -> dict:
     """List projects with pagination.
 
@@ -139,7 +143,7 @@ def tool_list_projects(status: str = "", limit: int = 50, offset: int = 0) -> di
     return list_projects(status, limit, offset)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_get_project(identifier: str) -> dict | None:
     """Get a project by slug or name.
 
@@ -148,7 +152,7 @@ def tool_get_project(identifier: str) -> dict | None:
     return get_project(identifier)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_get_project_by_id(project_id: int) -> dict | None:
     """Get a project by its numeric ID.
 
@@ -274,7 +278,7 @@ def tool_unlink_project(identifier: str, related_identifier: str) -> bool:
 # Contacts
 # ---------------------------------------------------------------------------
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_list_contacts(
     project_id: int, contact_type: str = "", limit: int = 50, offset: int = 0
 ) -> dict:
@@ -286,7 +290,7 @@ def tool_list_contacts(
     return list_contacts(project_id, contact_type, limit, offset)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_list_shared_contacts(limit: int = 50, offset: int = 0) -> dict:
     """List all shared/global contacts available across every project.
 
@@ -362,7 +366,7 @@ def tool_delete_contact(contact_id: int) -> bool:
 # Notes
 # ---------------------------------------------------------------------------
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_list_notes(
     project_id: int, note_type: str = "", limit: int = 50, offset: int = 0
 ) -> dict:
@@ -374,7 +378,7 @@ def tool_list_notes(
     return list_notes(project_id, note_type, limit, offset)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_get_note(note_id: int) -> dict | None:
     """Get a specific note by ID."""
     return get_note(note_id)
@@ -477,7 +481,7 @@ def tool_attach_files(note_id: int, file_paths: list[str]) -> dict:
     return attach_files(note_id, file_paths)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_list_attachments(note_id: int) -> list[dict]:
     """List all attachments for a note.
 
@@ -537,7 +541,7 @@ def tool_reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dic
 # Search
 # ---------------------------------------------------------------------------
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_search_notes(query: str, project_id: int = 0) -> list[dict]:
     """Search notes AND extracted attachment text (case-insensitive substring).
 
@@ -557,7 +561,7 @@ def tool_search_notes(query: str, project_id: int = 0) -> list[dict]:
     return search_notes(query, project_id)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_search_contacts(query: str, project_id: int = 0) -> list[dict]:
     """Search contacts by name, role, email, or company (case-insensitive).
 
@@ -622,7 +626,7 @@ def tool_delete_knowledge(project_type: str, topic: str) -> bool:
 # Project Types
 # ---------------------------------------------------------------------------
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_list_project_types() -> list[dict]:
     """List all available project types: built-in and user-defined custom types.
 
@@ -632,7 +636,7 @@ def tool_list_project_types() -> list[dict]:
     return list_project_types()
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_get_project_type(type_name: str) -> dict | None:
     """Get project type details by name.
 
@@ -671,7 +675,7 @@ def tool_delete_project_type(type_name: str) -> dict:
     return delete_project_type(type_name)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_get_project_template(project_type: str = "generic") -> dict:
     """Return the fillable template for a project type.
 
@@ -752,7 +756,7 @@ def tool_generate_overview(project_id: int) -> dict:
     return generate_overview(project_id)
 
 
-@_tool()
+@_tool(annotations=_READ_ONLY)
 def tool_project_coverage(project_id: int) -> dict:
     """Report what search and resume actually cover for a project (project-hub#154).
 

@@ -642,6 +642,44 @@ def test_remove_attachment_keeps_a_file_another_note_still_references(project, n
     assert sorted(result["kept_referenced_files"]) == sorted([info["path"], info["text_path"]])
 
 
+def test_remove_attachment_keeps_a_legacy_sibling_another_note_still_references(project, note, tmp_path):
+    # Legacy entries (no text_status) find their text by the <path>.md convention.
+    f = tmp_path / "legacy.pdf"
+    f.write_bytes(b"%PDF legacy")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+    sibling = Path(info["path"] + ".md")
+    sibling.write_text("legacy extracted text")
+    legacy = {"name": info["name"], "path": info["path"], "size": info["size"]}
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps([legacy]), note["id"]),
+            )
+    other = _share_entry_with_new_note(project, dict(legacy))
+
+    result = remove_attachment(other["id"], info["name"], confirm=True)
+
+    assert Path(info["path"]).exists()
+    assert sibling.exists()
+    assert sorted(result["kept_referenced_files"]) == sorted([info["path"], str(sibling)])
+
+
+def test_a_note_with_corrupt_attachments_json_does_not_block_removal(project, note, sample_file):
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+    broken = add_note(project["id"], "Broken", "body")
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?", ("not json", broken["id"])
+            )
+
+    result = remove_attachment(note["id"], info["name"], confirm=True)
+
+    assert result == {"kept_referenced_files": []}
+    assert not Path(info["path"]).exists()
+
+
 def test_remove_attachment_reports_no_kept_files_for_an_unshared_attachment(note, sample_file):
     info = attach_file(note["id"], str(sample_file), home_override=_HOME)
 

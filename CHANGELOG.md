@@ -88,8 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   …", the paths of files that could not be deleted) instead of only "Error executing tool
   <name>". Every tool turns an anticipated `ValueError` or `OSError` into a tool error with
   the same text; other exceptions stay hidden as before and the original is logged with
-  its traceback. Tools that delete data for good carry the MCP `destructiveHint`
-  annotation (#165)
+  its traceback. Read-only tools carry the MCP `readOnlyHint` annotation and the tools that
+  delete data for good an explicit `destructiveHint`, so a client can tell them apart (#165)
 - Deleting a note no longer leaves its attachment files on disk with nothing pointing at
   them. `tool_delete_note` refuses while the note still has attachments whose file exists
   and that no other note points at, and names them; remove them first with
@@ -98,7 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Importing a project no longer copies the notes' attachment entries: they pointed at the
   source project's files, and removing such an attachment from the imported note deleted
   the original. `tool_remove_attachment` now never deletes a file another note still points
-  at; it drops only the reference and lists the file under `kept_referenced_files` (#164)
+  at; it drops only the reference and lists the file under `kept_referenced_files`.
+  `tool_delete_project` still removes the whole docs folder, including files that a note
+  imported into another project before this fix may still point at (#164)
 
 ### Security
 - Nothing yet
