@@ -2,6 +2,7 @@
 import shutil
 from pathlib import Path
 
+import pytest
 from tools.contacts import add_contact, list_contacts, list_shared_contacts
 from tools.notes import add_note, list_notes
 from tools.project_links import link_project
@@ -217,21 +218,21 @@ def test_delete_project_removes_it(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
 
     project = create_project("Delete Me")
-    result = delete_project(project["slug"])
+    result = delete_project(project["slug"], confirm=True)
 
     assert result is True
     assert get_project(project["slug"]) is None
 
 
 def test_delete_project_not_found_returns_false():
-    assert delete_project("does-not-exist") is False
+    assert delete_project("does-not-exist", confirm=True) is False
 
 
 def test_delete_project_by_name_case_insensitive(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
 
     project = create_project("Case Delete")
-    result = delete_project("case delete")
+    result = delete_project("case delete", confirm=True)
 
     assert result is True
     assert get_project(project["slug"]) is None
@@ -244,7 +245,7 @@ def test_delete_project_cascades_to_contacts_and_notes(tmp_path, monkeypatch):
     add_contact(project["id"], name="Cascade Contact")
     add_note(project["id"], title="Cascade Note", content="...")
 
-    delete_project(project["slug"])
+    delete_project(project["slug"], confirm=True)
 
     assert list_contacts(project["id"])["items"] == []
     assert list_notes(project["id"])["items"] == []
@@ -256,7 +257,7 @@ def test_delete_project_does_not_affect_other_projects(tmp_path, monkeypatch):
     keep = create_project("Keep Me")
     remove = create_project("Remove Me")
 
-    delete_project(remove["slug"])
+    delete_project(remove["slug"], confirm=True)
 
     assert get_project(keep["slug"]) is not None
     assert get_project(remove["slug"]) is None
@@ -270,7 +271,7 @@ def test_delete_project_clears_active_session(tmp_path, monkeypatch):
     project = create_project("Active Session Project")
     set_session(project["slug"])
 
-    result = delete_project(project["slug"])
+    result = delete_project(project["slug"], confirm=True)
 
     assert result is True
     assert get_session()["project_id"] is None
@@ -286,7 +287,7 @@ def test_delete_project_removes_docs_folder(tmp_path, monkeypatch):
     docs_path = Path(project["docs_path"])
     assert docs_path.exists()
 
-    delete_project(project["slug"])
+    delete_project(project["slug"], confirm=True)
 
     assert not docs_path.exists()
 
@@ -298,7 +299,7 @@ def test_delete_project_cascades_to_project_links(tmp_path, monkeypatch):
     p2 = create_project("Link Cascade B")
     link_project(p2["slug"], p1["slug"], "successor")
 
-    delete_project(p1["slug"])
+    delete_project(p1["slug"], confirm=True)
 
     assert get_project(p2["slug"])["links"] == []
 
@@ -313,7 +314,7 @@ def test_delete_project_survives_already_missing_docs_folder(tmp_path, monkeypat
     shutil.rmtree(project["docs_path"])
     assert not Path(project["docs_path"]).exists()
 
-    result = delete_project(project["slug"])
+    result = delete_project(project["slug"], confirm=True)
 
     assert result is True
     assert get_project(project["slug"]) is None
@@ -330,7 +331,7 @@ def test_delete_project_with_empty_docs_path(tmp_path, monkeypatch):
         with conn:
             conn.execute("UPDATE projects SET docs_path = '' WHERE id = ?", (project["id"],))
 
-    result = delete_project(project["slug"])
+    result = delete_project(project["slug"], confirm=True)
 
     assert result is True
     assert get_project(project["slug"]) is None
@@ -346,7 +347,7 @@ def test_delete_project_reparents_shared_contacts_instead_of_deleting_them(tmp_p
     other = create_project("Unrelated Other Project")
     contact = add_contact(owner["id"], name="Cross-Project Shared Person", is_shared=True)
 
-    delete_project(owner["slug"])
+    delete_project(owner["slug"], confirm=True)
 
     assert any(
         c["name"] == "Cross-Project Shared Person" for c in list_shared_contacts()["items"]
@@ -365,7 +366,7 @@ def test_delete_project_does_not_reparent_non_shared_contacts(tmp_path, monkeypa
     create_project("Unrelated Other Project")
     add_contact(owner["id"], name="Local Only Person", is_shared=False)
 
-    delete_project(owner["slug"])
+    delete_project(owner["slug"], confirm=True)
 
     assert not any(
         c["name"] == "Local Only Person" for c in list_shared_contacts()["items"]
@@ -380,7 +381,7 @@ def test_delete_project_last_project_still_deletes_its_shared_contacts(tmp_path,
     only = create_project("Only Project")
     add_contact(only["id"], name="Last Shared Person", is_shared=True)
 
-    result = delete_project(only["slug"])
+    result = delete_project(only["slug"], confirm=True)
 
     assert result is True
     assert not any(
@@ -429,3 +430,95 @@ def test_create_project_after_duplicate_error_connection_still_usable(tmp_path, 
     other = create_project("Other Project")
     assert other["name"] == "Other Project"
     assert list_projects()["total"] == 2
+
+
+# ---------------------------------------------------------------------------
+# delete_project requires an explicit confirmation (project-hub#163): it removes the
+# notes, the non-shared contacts and the whole docs folder, attachments included.
+# ---------------------------------------------------------------------------
+
+
+def _project_with_docs(tmp_path, monkeypatch, name="Guarded"):
+    monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
+    project = create_project(name)
+    marker = Path(project["docs_path"]) / "attachments" / "only-copy.pdf"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b"%PDF only copy")
+    return project, marker
+
+
+@pytest.mark.parametrize("value", [False, None, 1, "yes", "true"])
+def test_delete_project_refuses_anything_but_true(tmp_path, monkeypatch, value):
+    project, marker = _project_with_docs(tmp_path, monkeypatch)
+
+    with pytest.raises(ValueError, match="confirm=True"):
+        delete_project(project["slug"], confirm=value)
+
+    assert get_project(project["slug"]) is not None
+    assert marker.exists()
+
+
+def test_delete_project_requires_confirm_as_keyword():
+    with pytest.raises(TypeError):
+        delete_project("anything")  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        delete_project("anything", True)  # type: ignore[misc]
+
+
+def test_delete_project_guard_runs_before_the_lookup():
+    # A missing project would return False; the guard must refuse first.
+    with pytest.raises(ValueError, match="confirm=True"):
+        delete_project("does-not-exist", confirm=False)
+
+
+def _call_tool(name, arguments):
+    import asyncio
+
+    from server import mcp
+
+    return asyncio.run(mcp.call_tool(name, arguments))
+
+
+@pytest.mark.parametrize("value", ["yes", "true", "1", 1, "on", False])
+def test_tool_delete_project_refuses_anything_but_true_through_mcp(tmp_path, monkeypatch, value):
+    from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+
+    project, marker = _project_with_docs(tmp_path, monkeypatch)
+
+    with pytest.raises(ToolError) as excinfo:
+        _call_tool("tool_delete_project", {"identifier": project["slug"], "confirm": value})
+
+    # A deliberate refusal naming confirm, never a hidden crash.
+    assert not isinstance(excinfo.value, UnexpectedToolError)
+    assert "confirm" in str(excinfo.value)
+    assert get_project(project["slug"]) is not None
+    assert marker.exists()
+
+
+def test_tool_delete_project_without_confirm_is_refused_through_mcp(tmp_path, monkeypatch):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    project, marker = _project_with_docs(tmp_path, monkeypatch)
+
+    with pytest.raises(ToolError):
+        _call_tool("tool_delete_project", {"identifier": project["slug"]})
+
+    assert get_project(project["slug"]) is not None
+    assert marker.exists()
+
+
+def test_tool_delete_project_with_confirm_true_deletes(tmp_path, monkeypatch):
+    project, marker = _project_with_docs(tmp_path, monkeypatch)
+
+    _call_tool("tool_delete_project", {"identifier": project["slug"], "confirm": True})
+
+    assert get_project(project["slug"]) is None
+    assert not marker.exists()
+
+
+def test_tool_delete_project_schema_requires_a_boolean_confirm():
+    from server import mcp
+
+    tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "tool_delete_project")
+    assert "confirm" in tool.parameters["required"]
+    assert tool.parameters["properties"]["confirm"]["type"] == "boolean"

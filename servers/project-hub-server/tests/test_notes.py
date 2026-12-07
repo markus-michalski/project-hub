@@ -390,3 +390,111 @@ def test_add_note_source_paths_all_fail_without_raising(project_with_docs):
 
     assert note["attachments_added"] == []
     assert len(note["attachment_failures"]) == 2
+
+
+# --- delete_note refuses while attachments remain (project-hub#164) ---
+
+
+def _note_with_attachments(project, tmp_path, *names):
+    sources = []
+    for name in names:
+        f = tmp_path / "src" / name
+        f.parent.mkdir(exist_ok=True)
+        f.write_text(f"content of {name}")
+        sources.append(str(f))
+    note = add_note(
+        project["id"], "With files", "body", source_paths=sources, home_override=_HOME
+    )
+    return note, [Path(a["path"]) for a in note["attachments_added"]]
+
+
+def test_delete_note_refuses_while_it_has_attachments(project_with_docs, tmp_path):
+    note, stored = _note_with_attachments(project_with_docs, tmp_path, "contract.txt", "mail.eml")
+
+    with pytest.raises(ValueError, match="contract.txt") as excinfo:
+        delete_note(note["id"])
+
+    assert "mail.eml" in str(excinfo.value)
+    assert "tool_remove_attachment" in str(excinfo.value)
+    assert get_note(note["id"]) is not None
+    assert len(list_attachments(note["id"])) == 2
+    assert all(p.exists() for p in stored)
+    assert Path(note["file_path"]).exists()
+
+
+def test_delete_note_works_once_its_attachments_are_removed(project_with_docs, tmp_path):
+    from tools.attachments import remove_attachment
+
+    note, stored = _note_with_attachments(project_with_docs, tmp_path, "contract.txt")
+    remove_attachment(note["id"], "contract.txt", confirm=True)
+
+    assert delete_note(note["id"]) is True
+    assert get_note(note["id"]) is None
+    assert not stored[0].exists()
+
+
+def _set_attachments(note_id, entries):
+    from tools.db import db_connection
+
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?", (json.dumps(entries), note_id)
+            )
+
+
+def test_delete_note_ignores_attachments_another_note_still_references(project_with_docs, tmp_path):
+    # An import before the #164 review copied the source note's entries, paths included.
+    source, stored = _note_with_attachments(project_with_docs, tmp_path, "contract.txt")
+    copy = add_note(project_with_docs["id"], "Imported copy", "body")
+    _set_attachments(copy["id"], json.loads(get_note(source["id"])["attachments"]))
+
+    assert delete_note(copy["id"]) is True
+
+    assert get_note(copy["id"]) is None
+    assert stored[0].exists()
+    assert len(list_attachments(source["id"])) == 1
+
+
+def test_delete_note_ignores_attachments_whose_file_does_not_exist(project_with_docs):
+    note = add_note(project_with_docs["id"], "Phantom", "body")
+    _set_attachments(note["id"], [{"name": "gone.pdf", "path": "/nonexistent/gone.pdf", "size": 1}])
+
+    assert delete_note(note["id"]) is True
+    assert get_note(note["id"]) is None
+
+
+def test_delete_note_refuses_an_attachment_added_after_the_check(project_with_docs, tmp_path, monkeypatch):
+    import tools.notes as notes_module
+
+    note = add_note(project_with_docs["id"], "Racing", "body")
+    _, stored = _note_with_attachments(project_with_docs, tmp_path, "late.txt")
+    late_entry = {"name": "late.txt", "path": str(stored[0]), "size": 1}
+    real_get_note = notes_module.get_note
+
+    def stale_then_attach(note_id):
+        snapshot = real_get_note(note_id)  # read with no attachments yet ...
+        _set_attachments(note_id, [late_entry])  # ... then a parallel attach lands
+        return snapshot
+
+    with monkeypatch.context() as patch:
+        patch.setattr(notes_module, "get_note", stale_then_attach)
+        with pytest.raises(ValueError, match="changed"):
+            delete_note(note["id"])
+
+    assert get_note(note["id"]) is not None
+
+
+def test_tool_delete_note_refuses_while_it_has_attachments(project_with_docs, tmp_path):
+    import asyncio
+
+    from mcp.server.mcpserver.exceptions import ToolError
+    from server import mcp
+
+    note, stored = _note_with_attachments(project_with_docs, tmp_path, "contract.txt")
+
+    with pytest.raises(ToolError, match="contract.txt"):
+        asyncio.run(mcp.call_tool("tool_delete_note", {"note_id": note["id"]}))
+
+    assert get_note(note["id"]) is not None
+    assert stored[0].exists()

@@ -96,14 +96,17 @@ def export_project(project_id: int, output_path: str = "") -> dict:
     }
 
 
-def import_project(json_path: str, merge_strategy: str = "skip") -> dict:
+def import_project(json_path: str, merge_strategy: str = "skip", *, confirm: bool = False) -> dict:
     """Import a project from a JSON export file.
 
     json_path: path to the .json file produced by export_project
     merge_strategy: what to do when a project with the same slug already exists
         - "skip"      — abort import, return {"imported": False, "reason": "exists"}
         - "rename"    — append _imported_{timestamp} suffix to slug/name and insert
-        - "overwrite" — delete existing project (cascade) and re-insert
+        - "overwrite" — delete existing project (cascade) and re-insert. Requires
+          confirm=True (anything else raises ValueError before the file is read,
+          project-hub#163): the existing project's docs folder and attachments are
+          deleted too, and the export does not contain them.
 
     Linked projects (see export_project) are restored by slug: if the linked
     project already exists in this DB, the link is recreated; otherwise it is
@@ -114,6 +117,11 @@ def import_project(json_path: str, merge_strategy: str = "skip") -> dict:
     """
     if merge_strategy not in ("skip", "rename", "overwrite"):
         raise ValueError(f"merge_strategy must be skip|rename|overwrite, got '{merge_strategy}'")
+    if merge_strategy == "overwrite" and confirm is not True:
+        raise ValueError(
+            "merge_strategy='overwrite' was called without user confirmation (confirm=True "
+            "required): it deletes the existing project with its docs folder and attachments"
+        )
 
     src = Path(json_path).expanduser()
     if not src.exists():
@@ -154,7 +162,7 @@ def import_project(json_path: str, merge_strategy: str = "skip") -> dict:
                 "links_not_restored": [],
             }
         elif merge_strategy == "overwrite":
-            delete_project(project["slug"])
+            delete_project(project["slug"], confirm=True)  # confirmed above for overwrite
         elif merge_strategy == "rename":
             suffix = datetime.now().strftime("%Y%m%d%H%M%S")
             project["slug"] = f"{project['slug']}_imported_{suffix}"
@@ -200,6 +208,10 @@ def import_project(json_path: str, merge_strategy: str = "skip") -> dict:
         for n in notes:
             n.pop("id", None)
             n.pop("file_path", None)  # file_path from source DB is meaningless on this machine
+            # The export holds no attachment binaries, and the stored entries carry absolute
+            # paths of the source project's files: an imported note pointing at them could
+            # delete the original's only copy through remove_attachment (#164 review).
+            n["attachments"] = "[]"
             n["project_id"] = new_project_id
             cols_n = ", ".join(n.keys())
             ph_n = ", ".join("?" for _ in n)

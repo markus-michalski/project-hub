@@ -612,6 +612,106 @@ def test_remove_attachment_drops_legacy_duplicate_entries_of_the_same_file(proje
     assert list_attachments(note["id"]) == []
 
 
+def _share_entry_with_new_note(project, entry):
+    """A second note whose attachment entry points at the same stored file, as an
+    import before the #164 review left them (paths of the source project)."""
+    from tools.db import db_connection
+
+    other = add_note(project["id"], "Imported copy", "body")
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps([entry]), other["id"]),
+            )
+    return other
+
+
+def test_remove_attachment_keeps_a_file_another_note_still_references(project, note, tmp_path):
+    f = tmp_path / "contract.txt"
+    f.write_text("the only copy")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+    other = _share_entry_with_new_note(project, dict(info))
+
+    result = remove_attachment(other["id"], "contract.txt", confirm=True)
+
+    assert list_attachments(other["id"]) == []
+    assert Path(info["path"]).exists()
+    assert Path(info["text_path"]).exists()
+    assert [a["name"] for a in list_attachments(note["id"])] == ["contract.txt"]
+    assert sorted(result["kept_referenced_files"]) == sorted([info["path"], info["text_path"]])
+
+
+def test_remove_attachment_keeps_a_legacy_sibling_another_note_still_references(project, note, tmp_path):
+    # Legacy entries (no text_status) find their text by the <path>.md convention.
+    f = tmp_path / "legacy.pdf"
+    f.write_bytes(b"%PDF legacy")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+    sibling = Path(info["path"] + ".md")
+    sibling.write_text("legacy extracted text")
+    legacy = {"name": info["name"], "path": info["path"], "size": info["size"]}
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps([legacy]), note["id"]),
+            )
+    other = _share_entry_with_new_note(project, dict(legacy))
+
+    result = remove_attachment(other["id"], info["name"], confirm=True)
+
+    assert Path(info["path"]).exists()
+    assert sibling.exists()
+    assert sorted(result["kept_referenced_files"]) == sorted([info["path"], str(sibling)])
+
+
+def test_a_note_with_corrupt_attachments_json_does_not_block_removal(project, note, sample_file):
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+    broken = add_note(project["id"], "Broken", "body")
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?", ("not json", broken["id"])
+            )
+
+    result = remove_attachment(note["id"], info["name"], confirm=True)
+
+    assert result == {"kept_referenced_files": []}
+    assert not Path(info["path"]).exists()
+
+
+def test_remove_attachment_reports_no_kept_files_for_an_unshared_attachment(note, sample_file):
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+
+    result = remove_attachment(note["id"], info["name"], confirm=True)
+
+    assert result == {"kept_referenced_files": []}
+    assert not Path(info["path"]).exists()
+
+
+def test_tool_remove_attachment_reports_kept_files(project, note, tmp_path):
+    import asyncio
+
+    from server import mcp
+
+    f = tmp_path / "contract.txt"
+    f.write_text("the only copy")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+    other = _share_entry_with_new_note(project, dict(info))
+
+    result = asyncio.run(
+        mcp.call_tool(
+            "tool_remove_attachment",
+            {"note_id": other["id"], "file_name": "contract.txt", "confirm": True},
+        )
+    )
+
+    payload = json.loads(result.content[0].text)
+    assert payload["removed"] == "contract.txt"
+    assert info["path"] in payload["kept_referenced_files"]
+    assert Path(info["path"]).exists()
+
+
 def test_tool_remove_attachment_requires_confirm_in_its_schema():
     from server import mcp
 
