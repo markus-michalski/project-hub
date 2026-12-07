@@ -13,6 +13,7 @@ from tools.attachments import (
     remove_attachment,
 )
 from tools.contacts import add_contact, delete_contact, list_contacts, list_shared_contacts, update_contact
+from tools.coverage import project_coverage
 from tools.db import init_db
 from tools.knowledge import (
     delete_knowledge,
@@ -23,6 +24,7 @@ from tools.knowledge import (
     sync_knowledge_templates,
 )
 from tools.notes import add_note, delete_note, get_note, list_notes, update_note
+from tools.overview import generate_overview
 from tools.project_links import link_project, unlink_project
 from tools.project_types import (
     create_project_from_template,
@@ -653,6 +655,53 @@ def tool_generate_report(
     Open the returned path in a browser; use Print → Save as PDF for PDF export.
     """
     return generate_report(project_id, report_type, output_path, offline)
+
+
+# ---------------------------------------------------------------------------
+# Overview  (generated per-project coverage file, project-hub#153)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def tool_generate_overview(project_id: int) -> dict:
+    """Regenerate the project's Markdown overview file on demand.
+
+    The overview is a single generated file (``_overview.md``) in the project's docs folder,
+    marked "do not edit". It lists every note and attachment with date, type, owner note,
+    path and reading status, marks duplicate files, and puts files whose text could not be
+    read (image, failed, unsupported, unknown) in a "Nicht lesbar" section up top. It is
+    normally kept current automatically on every note/attachment change — call this only to
+    rebuild it explicitly (e.g. after a bulk re-extraction).
+
+    project_id: numeric project ID (use tool_get_project to find it).
+    Returns {"written": True, "path": str, "notes": N, "attachments": M} on success,
+    {"written": False, "reason": ...} when the project has no docs_path, or {"error": ...}
+    when the project does not exist.
+    """
+    return generate_overview(project_id)
+
+
+@mcp.tool()
+def tool_project_coverage(project_id: int) -> dict:
+    """Report what search and resume actually cover for a project (project-hub#154).
+
+    Call this before stating that a project contains nothing on a topic, or "no decision
+    yet": it distinguishes "not present" from "not searched". Print the returned "line"
+    verbatim alongside search/resume output, and name the files in "not_readable_files"
+    when a question could depend on an unread attachment.
+
+    project_id: numeric project ID (use tool_get_project to find it).
+    Returns:
+      - notes: {total, indexed}  — indexed = notes in the full-text index (0 in LIKE mode)
+      - attachments: {total, with_text, empty, not_readable, by_status}
+      - search_mode: "index" (full-text) or "like" (substring fallback, index unavailable).
+        Query-independent: a search query shorter than 3 characters always uses the
+        title/content substring search (no attachment text), even in "index" mode
+      - not_readable_files: [{note_id, note_title, name, status}] — files whose text could
+        not be read (image, failed, unsupported, unknown)
+      - line: a ready-to-print German coverage line
+      or {"error": ...} when the project does not exist.
+    """
+    return project_coverage(project_id)
 
 
 # ---------------------------------------------------------------------------

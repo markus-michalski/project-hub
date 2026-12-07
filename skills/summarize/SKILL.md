@@ -46,6 +46,14 @@ If `project_id` is `null` (no active project) → still proceed, but explicitly 
 your response that no project is loaded and context is limited (e.g. "Hinweis: Kein aktives
 Projekt geladen, Kontext eingeschränkt."). Do not silently proceed as if nothing were missing.
 
+**Abwesenheit braucht Abdeckung (project-hub#154).** If the user asks what the project says
+about a topic, or whether something was decided — rather than handing you content to condense —
+do not answer from the handful of notes a skill happened to load (e.g. `/resume`'s newest 50).
+Run `/search` for the topic and, when scoped to a project, read `tool_project_coverage(project_id)`:
+never state "dazu gibt es nichts" / "keine Entscheidung" without its coverage line, and when
+`not_readable_files` is non-empty or `search_mode` is `"like"`, name the files that could not be
+read (or say attachment text was not searched) so the user knows a hit could be hiding there.
+
 ### 2. Get Content to Summarize
 
 **Option A — Note ID provided as argument:**

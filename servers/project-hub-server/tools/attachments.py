@@ -20,6 +20,7 @@ from typing import Any, Optional
 from .db import db_connection
 from .eml_extract import EmlParseError, extract_eml_text
 from .notes import get_note
+from .overview import regenerate_overview
 from .projects import get_project_by_id
 from .search_index import sync_note as sync_note_to_index
 
@@ -367,6 +368,8 @@ def attach_file(
     if text_status == "extracted":
         sync_note_to_index(note_id)  # index the new attachment's text (#150)
 
+    regenerate_overview(note["project_id"])  # the new attachment shows in the overview (#153)
+
     # `duplicate_of` is a transient hint, never persisted into the stored entry
     # (#149 scope: only name/path/size/sha256/text_status/text_path are keys).
     result = dict(attachment)
@@ -456,6 +459,7 @@ def attach_files(
                 )
         # Re-index the note once for the whole batch; picks up every extracted text (#150).
         sync_note_to_index(note_id)
+        regenerate_overview(note["project_id"])  # the batch shows in the overview (#153)
 
     return {"attached": attached, "failed": failed}
 
@@ -516,6 +520,7 @@ def remove_attachment(note_id: int, file_name: str) -> None:
             )
 
     sync_note_to_index(note_id)  # drop the removed attachment's row from the index (#150)
+    regenerate_overview(note["project_id"])  # the attachment is gone from the overview (#153)
 
 
 def reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:

@@ -76,6 +76,16 @@ Anti-Patterns section below.
 - **NEVER** activate `/project-hub:meeting-prep` on a bare "Meeting" mention without explicit
   prep/agenda intent — could just be logging notes (`add-note`) or summarizing one after the
   fact (`summarize`).
+- **NEVER** claim a project contains nothing on a topic — "dazu gibt es nichts", "keine
+  Entscheidung", "no information found" — from a partial view. `/resume` loads only the newest
+  ~50 notes and no attachment text; a decision can sit in an older note or an attached mail/PDF
+  (the real case behind project-hub#154). For any question about older content or whether
+  something exists, run `/search`, and when scoped to a project read
+  `tool_project_coverage(project_id)`: an absence statement is only allowed together with its
+  coverage line, and non-readable files (`not_readable_files`) or a `"like"` search mode (no
+  attachment text searched) must be named so the user knows a hit could be hiding in an unread
+  file. A query shorter than three characters never searches attachment text either, even in
+  `"index"` mode. Coverage is a tool result shown to the user, never an assumption.
 - **NEVER** modify the database directly — all state changes go through MCP tools.
 - **NEVER** confuse hub projects (client/contact tracking) with dev projects (mm-dev-toolkit),
   books (storyforge), or videos (vidcraft).
@@ -112,11 +122,15 @@ Anti-Patterns section below.
      via offset if total > limit — see skills/resume/SKILL.md Step 2 for the full loading rules
      and the project-hub#122 "search before declaring a contact unknown" safety net
    - tool_list_notes(project_id)          → all notes (default limit=50; check total for overflow)
+   - tool_project_coverage(project_id)    → coverage numbers (#154): total vs. loaded notes,
+     index vs. LIKE search mode, attachments with text vs. not readable
    - tool_get_all_knowledge(project_type=<type>) → only when project["type"] != "generic"
 
 3. Set session: tool_set_session(identifier, last_skill="resume")
 
-4. Present project summary to user
+4. Present project summary to user, including the coverage line; if total notes exceed the
+   loaded page, say so and point to /search — never answer "nothing on X" from the loaded
+   notes alone (see the absence anti-pattern above)
 ```
 
 On explicit project name (e.g. `/project-hub:resume Acme`):

@@ -7,6 +7,7 @@ from typing import Optional
 
 from .db import db_connection
 from .docs_writer import write_note_to_disk
+from .overview import regenerate_overview
 from .projects import get_project_by_id
 from .search_index import remove_note as remove_note_from_index
 from .search_index import sync_note as sync_note_to_index
@@ -125,8 +126,11 @@ def add_note(
     # Index the note for full-text search (#150). attach_files() already re-indexed it,
     # attachments included, when it stored at least one file; indexing again would only
     # repeat that work.
+    # The same holds for the project overview (#153): attach_files() regenerated it when it
+    # stored at least one file, so only rebuild it here when it did not.
     if not note.get("attachments_added"):
         sync_note_to_index(note_id)
+        regenerate_overview(project_id)
 
     return note
 
@@ -157,6 +161,8 @@ def update_note(
     # as it is, so the note's attachment text is not re-read for nothing.
     if "title" in updates or "content" in updates:
         sync_note_to_index(note_id)
+    if row is not None:
+        regenerate_overview(row["project_id"])  # title/type/date may have changed (#153)
     return dict(row) if row else None
 
 
@@ -183,5 +189,8 @@ def delete_note(note_id: int) -> bool:
                     path.unlink()
             except OSError:
                 pass  # best-effort: don't fail the delete if disk cleanup fails
+
+    if deleted:
+        regenerate_overview(note["project_id"])  # the note is gone from the overview (#153)
 
     return deleted
