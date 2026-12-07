@@ -153,4 +153,10 @@ def init_db() -> None:
             except sqlite3.OperationalError as exc:
                 if "duplicate column name" not in str(exc).lower():
                     raise
+        # Full-text index (project-hub#150): created and backfilled once, here so that
+        # an existing database gains it on the next start. Imported lazily to avoid a
+        # module-level import cycle (search_index imports db_connection from this module).
+        from . import search_index
+
+        search_index.ensure_index(conn)
     conn.close()

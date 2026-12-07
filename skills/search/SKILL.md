@@ -54,21 +54,32 @@ Both results include an `id` field even though step 4's table doesn't render it 
 result's `id` internally so a later request ("open the Kickoff note") or step 5's `/summarize`
 follow-up can be resolved without re-searching.
 
+Note results now also carry `source_type` (`"note"` or `"attachment"`), `attachment_name` (the file
+name when `source_type` is `"attachment"`, otherwise null) and `snippet` (a short excerpt around the
+match). The same note can appear more than once — once per matching source, e.g. once for its own
+text and once for a matching attachment — and that is intended: the source makes an answer checkable,
+especially when a decision was found inside an attached mail or PDF rather than the note body. Results
+are ordered by relevance (best match first), not by date.
+
 ### 4. Present Results
 
 ```
 ## Suchergebnisse für "[query]"
 
 ### Notizen ([N] Treffer)
-| Projekt | Datum | Titel | Typ |
-|---------|-------|-------|-----|
-| [project_name] | [created_at] | [title] | [type] |
+| Projekt | Datum | Titel | Quelle | Auszug |
+|---------|-------|-------|--------|--------|
+| [project_name] | [created_at] | [title] | [Quelle] | [snippet] |
 
 ### Kontakte ([N] Treffer)
 | Projekt | Name | Rolle | Firma | E-Mail |
 |---------|------|-------|-------|--------|
 | [project_name] | [name] | [role] | [company] | [email] |
 ```
+
+For the **Quelle** column: when `source_type` is `"note"`, show "Notiz"; when it is
+`"attachment"`, show "Anhang: [attachment_name]" so it is clear the match came from an attached
+file, not the note body. Keep the **Auszug** short (the `snippet` field, trimmed to one line).
 
 If no results in a category → "Keine Notizen gefunden." / "Keine Kontakte gefunden."
 

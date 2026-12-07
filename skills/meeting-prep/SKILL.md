@@ -53,7 +53,9 @@ human call, not an inference.
 If "Wiederkehrend" and a `project_id` is known (from Step 1, or resolved in Step 4's search):
 before starting Step 4's collection loop, run `tool_search_notes(<Kernwort aus dem Titel>,
 project_id=<project_id>)` (see Step 4 for the exact wrapping/unwrap rule) and filter the results
-client-side to `type == "meeting-notes"`. If a prior occurrence turns up, offer its rendered
+client-side to `type == "meeting-notes"`. The result can list the same note more than once (one
+entry per matching source, e.g. its body and an attachment), so keep only the first entry per `id`.
+If a prior occurrence turns up, offer its rendered
 agenda text back to the user and ask which items (if any) are still open and should carry
 forward into this one — accepted items seed Step 4's loop, they don't replace it. Skip silently
 if nothing matches; this is a convenience, not a requirement.
@@ -88,7 +90,10 @@ response-wrapping rule the result is wrapped — read `response["result"]` (a li
 each with `project_name`, `title`, `id`, ...), not `response["items"]`. If nothing is found, or no
 `project_id` is known yet, ask "Auch in allen anderen Projekten suchen?" before widening to
 `project_id=0` — mirrors `search`'s scope-question rule instead of defaulting to an all-projects
-read of other clients' full note content. Present likely matches; let the user pick one, skip, or
+read of other clients' full note content. A note can appear once per matching source (its body
+and each matching attachment); show each note once, keeping its first (best-ranked) entry, and
+name the attachment (`attachment_name`) when that entry's `source_type` is `"attachment"`.
+Present likely matches; let the user pick one, skip, or
 give a path manually. If the search (scoped or widened) returns nothing, say so plainly and move
 on to manual entry — don't imply a match was checked when none was found.
 

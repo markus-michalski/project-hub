@@ -8,6 +8,8 @@ from typing import Optional
 from .db import db_connection
 from .docs_writer import write_note_to_disk
 from .projects import get_project_by_id
+from .search_index import remove_note as remove_note_from_index
+from .search_index import sync_note as sync_note_to_index
 
 
 def list_notes(project_id: int, note_type: str = "", limit: int = 50, offset: int = 0) -> dict:
@@ -120,6 +122,12 @@ def add_note(
                 if result["failed"]:
                     note["attachment_failures"] = result["failed"]
 
+    # Index the note for full-text search (#150). attach_files() already re-indexed it,
+    # attachments included, when it stored at least one file; indexing again would only
+    # repeat that work.
+    if not note.get("attachments_added"):
+        sync_note_to_index(note_id)
+
     return note
 
 
@@ -144,7 +152,12 @@ def update_note(
         with conn:
             conn.execute(f"UPDATE notes SET {set_clause} WHERE id = ?", values)
         row = conn.execute("SELECT * FROM notes WHERE id = ?", (note_id,)).fetchone()
-        return dict(row) if row else None
+
+    # Only title and content are indexed (#150); a type or agenda change leaves the index
+    # as it is, so the note's attachment text is not re-read for nothing.
+    if "title" in updates or "content" in updates:
+        sync_note_to_index(note_id)
+    return dict(row) if row else None
 
 
 def delete_note(note_id: int) -> bool:
@@ -156,6 +169,9 @@ def delete_note(note_id: int) -> bool:
         with conn:
             result = conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
         deleted = result.rowcount > 0
+
+    if deleted:
+        remove_note_from_index(note_id)  # drop its rows from the full-text index (#150)
 
     # Remove the companion .md file — skip action-items (shared todo.md, not per-note)
     if deleted and note.get("type") != "action-item":

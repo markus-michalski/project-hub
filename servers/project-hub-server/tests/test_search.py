@@ -147,3 +147,133 @@ def test_search_contacts_empty_query_returns_empty(projects):
     add_contact(p1["id"], name="Someone")
 
     assert search_contacts("") == []
+
+
+# ---------------------------------------------------------------------------
+# search_notes on the FTS index: snippets, source, ranking (project-hub#152)
+# ---------------------------------------------------------------------------
+
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from tools.attachments import attach_file  # noqa: E402
+
+_HOME = Path(tempfile.gettempdir()).resolve()
+
+
+def _attach_md(note_id: int, tmp_path: Path, name: str, text: str) -> None:
+    src = tmp_path / name
+    src.write_text(text, encoding="utf-8")
+    attach_file(note_id, str(src), home_override=_HOME)
+
+
+def test_results_carry_source_and_snippet(projects):
+    p1, _ = projects
+    add_note(p1["id"], "Budget Review Q1", "Numbers look good for the quarter.")
+
+    results = search_notes("Budget")
+
+    assert len(results) == 1
+    r = results[0]
+    # Existing keys stay (skills keep working)...
+    assert r["title"] == "Budget Review Q1"
+    assert r["project_name"] == "Alpha Project"
+    # ...plus the new source + snippet keys.
+    assert r["source_type"] == "note"
+    assert r["attachment_name"] is None
+    assert "Budget" in r["snippet"]
+
+
+@pytest.mark.fts
+def test_match_only_in_attachment_returns_attachment_source(projects, tmp_path):
+    p1, _ = projects
+    note = add_note(p1["id"], "Kickoff", "nothing relevant in the body")
+    _attach_md(note["id"], tmp_path, "contract.md", "Entscheidung: Teilzahlungsmodell gewaehlt.")
+
+    results = search_notes("Teilzahlungsmodell")
+
+    assert len(results) == 1
+    r = results[0]
+    assert r["id"] == note["id"]          # the owning note is returned...
+    assert r["source_type"] == "attachment"
+    assert r["attachment_name"] == "contract.md"  # ...with the attachment as the source
+    assert "Teilzahlungsmodell" in r["snippet"].replace("…", "")
+
+
+@pytest.mark.fts
+def test_note_and_attachment_both_match_yield_two_sources(projects, tmp_path):
+    p1, _ = projects
+    note = add_note(p1["id"], "Angebot", "Das Angebot liegt vor.")
+    _attach_md(note["id"], tmp_path, "angebot.md", "Angebot im Detail beschrieben.")
+
+    results = search_notes("Angebot")
+
+    sources = sorted(r["source_type"] for r in results)
+    assert sources == ["attachment", "note"]
+    assert all(r["id"] == note["id"] for r in results)
+
+
+def test_special_characters_are_matched_literally(projects):
+    p1, _ = projects
+    add_note(p1["id"], "Quotes", 'he said foo"bar and a OR b')
+
+    # FTS5 syntax characters are matched as literal text, never raise, and still find the note.
+    assert [r["title"] for r in search_notes('foo"bar')] == ["Quotes"]
+    assert [r["title"] for r in search_notes("a OR")] == ["Quotes"]
+    # `*` is literal, not a prefix operator: "said*" does not occur in the text.
+    assert search_notes("said*") == []
+
+
+def test_surrounding_whitespace_is_ignored(projects):
+    p1, _ = projects
+    add_note(p1["id"], "Risk Assessment", "Low risk.")
+
+    assert [r["title"] for r in search_notes("  risk  ")] == ["Risk Assessment"]
+    # Short-query (LIKE) path too: " ri " only matches once trimmed to "ri".
+    assert [r["title"] for r in search_notes(" ri ")] == ["Risk Assessment"]
+
+
+@pytest.mark.fts
+def test_ranking_relevance_then_newest(projects):
+    p1, _ = projects
+    # Two notes match "alpha"; the denser match should rank first regardless of age.
+    add_note(p1["id"], "Older dense", "alpha alpha alpha everywhere alpha")
+    add_note(p1["id"], "Newer sparse", "just one alpha here")
+
+    results = search_notes("alpha")
+    assert [r["title"] for r in results][0] == "Older dense"
+
+
+def test_short_query_falls_back_to_like(projects):
+    p1, _ = projects
+    add_note(p1["id"], "AB test", "contains AB inside")
+
+    # Under the trigram minimum (3 chars): LIKE fallback still finds the substring.
+    results = search_notes("AB")
+    assert any("AB" in r["title"] or "AB" in r["content"] for r in results)
+
+
+def test_scope_all_vs_project(projects):
+    p1, p2 = projects
+    add_note(p1["id"], "P1", "scope-shared-term")
+    add_note(p2["id"], "P2", "scope-shared-term")
+
+    assert len(search_notes("scope-shared-term")) == 2
+    scoped = search_notes("scope-shared-term", project_id=p1["id"])
+    assert len(scoped) == 1 and scoped[0]["project_name"] == "Alpha Project"
+
+
+def test_like_fallback_when_index_unavailable(projects, monkeypatch):
+    p1, _ = projects
+    add_note(p1["id"], "Fallback Note", "find-me-without-index term")
+
+    monkeypatch.setattr("tools.search.index_available", lambda: False)
+    results = search_notes("find-me-without-index")
+
+    assert len(results) == 1
+    r = results[0]
+    assert r["title"] == "Fallback Note"
+    # Uniform shape even on the fallback path.
+    assert r["source_type"] == "note"
+    assert r["attachment_name"] is None
+    assert "source_type" in r and "snippet" in r
