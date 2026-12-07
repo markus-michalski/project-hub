@@ -5,7 +5,13 @@ Provides persistent project management: projects, contacts, notes, and session t
 from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
-from tools.attachments import attach_file, attach_files, list_attachments, remove_attachment
+from tools.attachments import (
+    attach_file,
+    attach_files,
+    list_attachments,
+    reextract_attachments,
+    remove_attachment,
+)
 from tools.contacts import add_contact, delete_contact, list_contacts, list_shared_contacts, update_contact
 from tools.db import init_db
 from tools.knowledge import (
@@ -429,6 +435,27 @@ def tool_remove_attachment(note_id: int, file_name: str) -> dict:
     """
     remove_attachment(note_id, file_name)
     return {"removed": file_name}
+
+
+@mcp.tool()
+def tool_reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:
+    """Re-extract attachments that predate the #148/#149 extraction, safely.
+
+    Regenerates stale or raw-dump text siblings and fills in the reading status, text path
+    and SHA-256 for attachments recorded before those were tracked, then refreshes the
+    full-text index. Originals are never modified, and a ``<name>.md`` slot that is itself
+    a real attachment (e.g. ``x.pdf.md`` next to ``x.pdf``) is never overwritten.
+
+    dry_run: True (default) only reports what would change — nothing is written. Pass
+        False to apply. Always review a dry run first; regenerated siblings overwrite the
+        current ones.
+    project_id: limit to one project (0 = every project).
+
+    Returns {"dry_run", "regenerated": [{"note_id","name","text_status"}],
+    "skipped": [{"note_id","name","reason"}], "failed": [{"note_id","name","error"}]}.
+    On a dry run each regenerated entry's text_status is null (extraction not yet run).
+    """
+    return reextract_attachments(dry_run=dry_run, project_id=project_id)
 
 
 # ---------------------------------------------------------------------------

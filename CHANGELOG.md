@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in a mail or PDF is searchable; kept in sync on note/attachment changes, built and
   backfilled once at startup for existing databases, and fail-closed to the old `LIKE`
   search where FTS5/trigram is unavailable (#150)
+- `reextract-attachments` skill and `tool_reextract_attachments` to bring attachments
+  stored before the clean extraction up to date: replaces raw-dump/stale text siblings
+  with clean text, fills in reading status and SHA-256, and refreshes the index. Dry run
+  by default; never modifies an original or a `<name>.md` slot that is itself a real
+  attachment; a missing original is reported, not raised; idempotent on re-run (#151)
 
 ### Changed
 - Nothing yet

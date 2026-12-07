@@ -516,3 +516,97 @@ def remove_attachment(note_id: int, file_name: str) -> None:
             )
 
     sync_note_to_index(note_id)  # drop the removed attachment's row from the index (#150)
+
+
+def reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:
+    """Regenerate text siblings and fill status/hash for attachments that predate
+    #148/#149 — safely, never touching an original or a real attachment (project-hub#151).
+
+    Only legacy entries are processed: an attachment recorded without a ``text_status`` key.
+    Entries that already carry a #149 status are left untouched, which makes a second run a
+    no-op (idempotent).
+
+    For each legacy entry:
+    - ``<name>.md`` (the generated-sibling slot) is **protected** when it is itself a
+      recorded attachment of the note — a real file such as ``x.pdf.md`` next to ``x.pdf``.
+      Such an entry is reported under ``skipped`` and nothing is written or recorded for it;
+      its own entry is still processed in turn.
+    - a missing original is reported under ``failed`` and left as-is (never raised).
+    - otherwise a stale generated sibling is removed and the extraction of #148/#149 is
+      re-run on the untouched original; the entry gains ``sha256``/``text_status``/
+      ``text_path`` and the note is re-indexed (#150).
+
+    ``dry_run`` (the default) reports the planned buckets without touching disk or the DB;
+    ``dry_run=False`` applies the changes. ``project_id`` limits the sweep to one project
+    (``0`` = every project).
+
+    A regenerated sibling is derived data: the original is never modified, so even if a
+    re-extraction later fails it can always be run again. Only derived siblings are ever
+    deleted, and only when their slot is not a recorded attachment.
+
+    Returns ``{"dry_run", "regenerated": [{"note_id","name","text_status"}],
+    "skipped": [{"note_id","name","reason"}], "failed": [{"note_id","name","error"}]}``.
+    On a dry run each ``regenerated`` entry's ``text_status`` is ``None`` (not yet run).
+    """
+    regenerated: list[dict] = []
+    skipped: list[dict] = []
+    failed: list[dict] = []
+
+    with db_connection() as conn:
+        if project_id:
+            rows = conn.execute(
+                "SELECT id, attachments FROM notes WHERE project_id = ?", (project_id,)
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT id, attachments FROM notes").fetchall()
+    notes = [(row["id"], json.loads(row["attachments"])) for row in rows]
+
+    for note_id, atts in notes:
+        recorded_names = {a.get("name") for a in atts}
+        changed = False
+        for att in atts:
+            if "text_status" in att:
+                continue  # already a #149 record — not legacy, nothing to do
+            name = att.get("name")
+            original = Path(att.get("path", ""))
+            sibling = original.with_name(original.name + ".md")
+            if sibling.name in recorded_names:
+                skipped.append({
+                    "note_id": note_id, "name": name,
+                    "reason": "sibling slot is itself a recorded attachment",
+                })
+                continue
+            if not original.exists():
+                failed.append({
+                    "note_id": note_id, "name": name,
+                    "error": f"original file missing: {original}",
+                })
+                continue
+            if dry_run:
+                regenerated.append({"note_id": note_id, "name": name, "text_status": None})
+                continue
+            try:
+                # Remove the stale generated sibling so _convert_to_markdown_sibling, which
+                # refuses to overwrite, can write a fresh one. Protected slots never reach
+                # here, so this only ever deletes derived data.
+                if sibling.exists():
+                    sibling.unlink()
+                text_status, text_path = _convert_to_markdown_sibling(original)
+                att["sha256"] = _sha256_file(original)
+                att["text_status"] = text_status
+                att["text_path"] = text_path
+                changed = True
+                regenerated.append({"note_id": note_id, "name": name, "text_status": text_status})
+            except OSError as exc:
+                failed.append({"note_id": note_id, "name": name, "error": str(exc)})
+
+        if changed:
+            with db_connection() as conn:
+                with conn:
+                    conn.execute(
+                        "UPDATE notes SET attachments = ? WHERE id = ?",
+                        (json.dumps(atts), note_id),
+                    )
+            sync_note_to_index(note_id)  # refresh the index with the re-extracted text (#150)
+
+    return {"dry_run": dry_run, "regenerated": regenerated, "skipped": skipped, "failed": failed}

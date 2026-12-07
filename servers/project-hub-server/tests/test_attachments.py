@@ -1399,3 +1399,186 @@ def test_extract_bytes_via_markitdown_removes_temp_file_when_write_fails(tmp_pat
 
     assert out is None
     assert created and not created[0].exists()
+
+
+# ---------------------------------------------------------------------------
+# reextract_attachments — re-extract existing attachments safely (project-hub#151)
+# ---------------------------------------------------------------------------
+
+from tools.attachments import _get_attachments_dir, reextract_attachments  # noqa: E402
+from tools.db import db_connection  # noqa: E402
+from tools.search_index import search_index_rows  # noqa: E402
+
+
+def _seed_legacy_attachments(note_id: int, entries: list[dict]) -> None:
+    """Overwrite a note's attachments column with pre-#149 (legacy) entries, i.e.
+    without text_status/text_path/sha256 — simulating a database that predates #148/#149.
+    """
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps(entries), note_id),
+            )
+
+
+def _att_entries(note_id: int) -> list[dict]:
+    return json.loads(get_note(note_id)["attachments"])
+
+
+def _write_eml(path: Path, subject: str, body: str) -> None:
+    msg = EmailMessage()
+    msg["From"] = "sender@example.com"
+    msg["To"] = "receiver@example.com"
+    msg["Subject"] = subject
+    msg.set_content(body)
+    path.write_bytes(msg.as_bytes())
+
+
+def test_reextract_dry_run_changes_nothing(project, note):
+    att_dir = _get_attachments_dir(note)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    eml = att_dir / "old.eml"
+    _write_eml(eml, "Betreff", "Inhalt der alten Mail")
+    raw_dump = att_dir / "old.eml.md"
+    raw_dump.write_text("RAW MIME DUMP — content-type garbage", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [{"name": "old.eml", "path": str(eml), "size": eml.stat().st_size}])
+
+    before_db = _att_entries(note["id"])
+    result = reextract_attachments(dry_run=True)
+
+    assert result["dry_run"] is True
+    assert any(r["name"] == "old.eml" for r in result["regenerated"])
+    # Nothing on disk or in the DB changed.
+    assert raw_dump.read_text(encoding="utf-8") == "RAW MIME DUMP — content-type garbage"
+    assert _att_entries(note["id"]) == before_db
+
+
+def test_reextract_replaces_raw_eml_dump(project, note):
+    att_dir = _get_attachments_dir(note)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    eml = att_dir / "decision.eml"
+    _write_eml(eml, "Entscheidung", "Wir nehmen Angebot B fuer das Teilzahlungsmodell.")
+    raw_dump = att_dir / "decision.eml.md"
+    raw_dump.write_text("Content-Type: multipart/mixed; boundary=junk", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [{"name": "decision.eml", "path": str(eml), "size": eml.stat().st_size}])
+
+    result = reextract_attachments(dry_run=False)
+
+    # The raw dump is now clean extracted text, not the MIME garbage.
+    cleaned = raw_dump.read_text(encoding="utf-8")
+    assert "Content-Type" not in cleaned
+    assert "Teilzahlungsmodell" in cleaned
+    # The DB entry is upgraded to a full #149-style record.
+    entry = next(a for a in _att_entries(note["id"]) if a["name"] == "decision.eml")
+    assert entry["text_status"] == "extracted"
+    assert entry["text_path"] == str(raw_dump)
+    assert len(entry["sha256"]) == 64
+    assert any(r["name"] == "decision.eml" and r["text_status"] == "extracted"
+               for r in result["regenerated"])
+    # And the text is now searchable through the index (#150).
+    assert note["id"] in {r["note_id"] for r in search_index_rows("Teilzahlungsmodell")}
+
+
+def test_reextract_never_modifies_real_md_attachment(project, note):
+    """A real attachment literally named x.pdf.md must never be overwritten by the
+    regeneration of x.pdf's sibling (acceptance #1)."""
+    att_dir = _get_attachments_dir(note)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    pdf = att_dir / "x.pdf"
+    pdf.write_bytes(b"%PDF-1.4 real pdf bytes")
+    real_md = att_dir / "x.pdf.md"
+    real_md.write_text("REAL ATTACHMENT — do not touch", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [
+        {"name": "x.pdf", "path": str(pdf), "size": pdf.stat().st_size},
+        {"name": "x.pdf.md", "path": str(real_md), "size": real_md.stat().st_size},
+    ])
+
+    result = reextract_attachments(dry_run=False)
+
+    # The real x.pdf.md file is byte-for-byte untouched...
+    assert real_md.read_text(encoding="utf-8") == "REAL ATTACHMENT — do not touch"
+    # ...and x.pdf is reported as protected/skipped, never regenerated.
+    assert any(r["name"] == "x.pdf" for r in result["skipped"])
+    assert not any(r["name"] == "x.pdf" for r in result["regenerated"])
+    # x.pdf keeps no fabricated status (its sibling slot is a real file).
+    x_entry = next(a for a in _att_entries(note["id"]) if a["name"] == "x.pdf")
+    assert "text_status" not in x_entry
+
+
+def test_reextract_idempotent(project, note):
+    att_dir = _get_attachments_dir(note)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    md = att_dir / "readme.md"
+    md.write_text("idempotency marker content", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [{"name": "readme.md", "path": str(md), "size": md.stat().st_size}])
+
+    first = reextract_attachments(dry_run=False)
+    assert any(r["name"] == "readme.md" for r in first["regenerated"])
+    entry = next(a for a in _att_entries(note["id"]) if a["name"] == "readme.md")
+    assert entry["text_status"] == "extracted"
+    assert entry["text_path"] == str(md)  # .md: the file itself is the text
+    snapshot = _att_entries(note["id"])
+
+    second = reextract_attachments(dry_run=False)
+    assert second["regenerated"] == []  # already has a status → not touched again
+    assert _att_entries(note["id"]) == snapshot
+
+
+def test_reextract_removes_stale_md_md_sibling(project, note):
+    att_dir = _get_attachments_dir(note)
+    att_dir.mkdir(parents=True, exist_ok=True)
+    md = att_dir / "guide.md"
+    md.write_text("the real guide text", encoding="utf-8")
+    stale = att_dir / "guide.md.md"  # pointless pre-#148 generated sibling
+    stale.write_text("stale markitdown conversion of a markdown file", encoding="utf-8")
+    _seed_legacy_attachments(note["id"], [{"name": "guide.md", "path": str(md), "size": md.stat().st_size}])
+
+    reextract_attachments(dry_run=False)
+
+    assert not stale.exists()           # cleaned up
+    assert md.read_text(encoding="utf-8") == "the real guide text"  # original untouched
+
+
+def test_reextract_missing_original_reported(project, note):
+    _seed_legacy_attachments(note["id"], [
+        {"name": "gone.pdf", "path": str(_get_attachments_dir(note) / "gone.pdf"), "size": 10},
+    ])
+    before = _att_entries(note["id"])
+
+    result = reextract_attachments(dry_run=False)
+
+    assert any(r["name"] == "gone.pdf" for r in result["failed"])
+    assert _att_entries(note["id"]) == before  # nothing changed, no exception
+
+
+def test_reextract_skips_entries_that_already_have_status(project, note, sample_file):
+    # A normally-attached file already carries a #149 status.
+    attach_file(note["id"], str(sample_file), home_override=_HOME)
+    before = _att_entries(note["id"])
+
+    result = reextract_attachments(dry_run=False)
+
+    assert result["regenerated"] == []
+    assert result["skipped"] == []
+    assert _att_entries(note["id"]) == before
+
+
+def test_reextract_scoped_to_project(tmp_path, monkeypatch):
+    monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
+    p1 = create_project("Re One")
+    p2 = create_project("Re Two")
+    n1 = add_note(p1["id"], "N1", "c1")
+    n2 = add_note(p2["id"], "N2", "c2")
+    for n in (n1, n2):
+        att_dir = _get_attachments_dir(n)
+        att_dir.mkdir(parents=True, exist_ok=True)
+        f = att_dir / "doc.md"
+        f.write_text("content", encoding="utf-8")
+        _seed_legacy_attachments(n["id"], [{"name": "doc.md", "path": str(f), "size": f.stat().st_size}])
+
+    result = reextract_attachments(dry_run=False, project_id=p1["id"])
+
+    assert {r["note_id"] for r in result["regenerated"]} == {n1["id"]}
+    # p2's legacy entry is untouched.
+    assert "text_status" not in _att_entries(n2["id"])[0]
