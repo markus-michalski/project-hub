@@ -4,7 +4,11 @@ Provides persistent project management: projects, contacts, notes, and session t
 """
 from __future__ import annotations
 
+import functools
+from typing import Any, Callable, TypeVar, cast
+
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import StrictBool
 from tools.attachments import (
     attach_file,
@@ -54,24 +58,53 @@ init_db()
 
 mcp = MCPServer("project-hub-mcp")
 
+# MCPServer passes only a ToolError's message to the client; any other exception counts
+# as a crash and the model sees nothing but "Error executing tool <name>". The tools raise
+# ValueError/OSError on purpose, with reasons the skills act on (file not found, attachment
+# still present, file left on disk), so those two become a ToolError with the same text.
+# Every other exception stays hidden (project-hub#165).
+_ANTICIPATED_ERRORS = (ValueError, OSError)
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def _tool() -> Callable[[_F], _F]:
+    """Register a tool like ``@mcp.tool()``, passing anticipated error reasons through."""
+
+    def decorator(fn: _F) -> _F:
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return fn(*args, **kwargs)
+            except ToolError:
+                raise
+            except _ANTICIPATED_ERRORS as exc:
+                raise ToolError(str(exc)) from exc
+
+        wrapper.__project_hub_tool__ = True  # type: ignore[attr-defined]
+        mcp.tool()(wrapper)
+        return cast(_F, wrapper)
+
+    return decorator
+
 
 # ---------------------------------------------------------------------------
 # Session
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_get_session() -> dict:
     """Get current session — which project is active, last used skill."""
     return get_session()
 
 
-@mcp.tool()
+@_tool()
 def tool_set_session(identifier: str, last_skill: str = "") -> dict:
     """Set the active project for this session by slug or name."""
     return set_session(identifier, last_skill)
 
 
-@mcp.tool()
+@_tool()
 def tool_clear_session() -> dict:
     """Clear the active project (no project selected)."""
     return clear_session()
@@ -81,7 +114,7 @@ def tool_clear_session() -> dict:
 # Projects
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_list_projects(status: str = "", limit: int = 50, offset: int = 0) -> dict:
     """List projects with pagination.
 
@@ -91,7 +124,7 @@ def tool_list_projects(status: str = "", limit: int = 50, offset: int = 0) -> di
     return list_projects(status, limit, offset)
 
 
-@mcp.tool()
+@_tool()
 def tool_get_project(identifier: str) -> dict | None:
     """Get a project by slug or name.
 
@@ -100,7 +133,7 @@ def tool_get_project(identifier: str) -> dict | None:
     return get_project(identifier)
 
 
-@mcp.tool()
+@_tool()
 def tool_get_project_by_id(project_id: int) -> dict | None:
     """Get a project by its numeric ID.
 
@@ -109,7 +142,7 @@ def tool_get_project_by_id(project_id: int) -> dict | None:
     return get_project_by_id(project_id)
 
 
-@mcp.tool()
+@_tool()
 def tool_create_project(
     name: str,
     project_type: str = "generic",
@@ -134,7 +167,7 @@ def tool_create_project(
     return create_project(name, project_type, description, market, products, phase, go_live, budget, notes)
 
 
-@mcp.tool()
+@_tool()
 def tool_update_project(
     identifier: str,
     name: str = "",
@@ -162,7 +195,7 @@ def tool_update_project(
     return update_project(identifier, **fields)
 
 
-@mcp.tool()
+@_tool()
 def tool_delete_project(identifier: str) -> bool:
     """Delete ANY project by slug or name — general-purpose, irreversible, no
     built-in scope restriction to test/sandbox data.
@@ -186,13 +219,13 @@ def tool_delete_project(identifier: str) -> bool:
     return delete_project(identifier)
 
 
-@mcp.tool()
+@_tool()
 def tool_list_docs(project_id: int) -> dict:
     """List all documents in a project's docs folder."""
     return list_docs(project_id)
 
 
-@mcp.tool()
+@_tool()
 def tool_link_project(identifier: str, related_identifier: str, relation_type: str) -> dict:
     """Link two projects together, e.g. to mark a follow-up ("Joybuy 2" succeeds "Joybuy").
 
@@ -208,7 +241,7 @@ def tool_link_project(identifier: str, related_identifier: str, relation_type: s
     return link_project(identifier, related_identifier, relation_type)
 
 
-@mcp.tool()
+@_tool()
 def tool_unlink_project(identifier: str, related_identifier: str) -> bool:
     """Remove the link between two projects, regardless of direction or relation type.
 
@@ -221,7 +254,7 @@ def tool_unlink_project(identifier: str, related_identifier: str) -> bool:
 # Contacts
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_list_contacts(
     project_id: int, contact_type: str = "", limit: int = 50, offset: int = 0
 ) -> dict:
@@ -233,7 +266,7 @@ def tool_list_contacts(
     return list_contacts(project_id, contact_type, limit, offset)
 
 
-@mcp.tool()
+@_tool()
 def tool_list_shared_contacts(limit: int = 50, offset: int = 0) -> dict:
     """List all shared/global contacts available across every project.
 
@@ -244,7 +277,7 @@ def tool_list_shared_contacts(limit: int = 50, offset: int = 0) -> dict:
     return list_shared_contacts(limit, offset)
 
 
-@mcp.tool()
+@_tool()
 def tool_add_contact(
     project_id: int,
     name: str,
@@ -271,7 +304,7 @@ def tool_add_contact(
     )
 
 
-@mcp.tool()
+@_tool()
 def tool_update_contact(
     contact_id: int,
     name: str = "",
@@ -299,7 +332,7 @@ def tool_update_contact(
     return update_contact(contact_id, force=force, **fields)
 
 
-@mcp.tool()
+@_tool()
 def tool_delete_contact(contact_id: int) -> bool:
     """Delete a contact by ID."""
     return delete_contact(contact_id)
@@ -309,7 +342,7 @@ def tool_delete_contact(contact_id: int) -> bool:
 # Notes
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_list_notes(
     project_id: int, note_type: str = "", limit: int = 50, offset: int = 0
 ) -> dict:
@@ -321,13 +354,13 @@ def tool_list_notes(
     return list_notes(project_id, note_type, limit, offset)
 
 
-@mcp.tool()
+@_tool()
 def tool_get_note(note_id: int) -> dict | None:
     """Get a specific note by ID."""
     return get_note(note_id)
 
 
-@mcp.tool()
+@_tool()
 def tool_add_note(
     project_id: int,
     title: str,
@@ -353,7 +386,7 @@ def tool_add_note(
     return add_note(project_id, title, content, note_type, agenda, source_paths)
 
 
-@mcp.tool()
+@_tool()
 def tool_update_note(
     note_id: int,
     title: str = "",
@@ -368,7 +401,7 @@ def tool_update_note(
     return update_note(note_id, title, content, note_type, agenda)
 
 
-@mcp.tool()
+@_tool()
 def tool_delete_note(note_id: int) -> bool:
     """Delete a note by ID."""
     return delete_note(note_id)
@@ -378,7 +411,7 @@ def tool_delete_note(note_id: int) -> bool:
 # Attachments
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_attach_file(note_id: int, file_path: str) -> dict:
     """Copy a local file to the note's attachments folder and store the reference.
 
@@ -397,7 +430,7 @@ def tool_attach_file(note_id: int, file_path: str) -> dict:
     return attach_file(note_id, file_path)
 
 
-@mcp.tool()
+@_tool()
 def tool_attach_files(note_id: int, file_paths: list[str]) -> dict:
     """Copy multiple local files to the note's attachments folder in one call.
 
@@ -418,7 +451,7 @@ def tool_attach_files(note_id: int, file_paths: list[str]) -> dict:
     return attach_files(note_id, file_paths)
 
 
-@mcp.tool()
+@_tool()
 def tool_list_attachments(note_id: int) -> list[dict]:
     """List all attachments for a note.
 
@@ -429,7 +462,7 @@ def tool_list_attachments(note_id: int) -> list[dict]:
     return list_attachments(note_id)
 
 
-@mcp.tool()
+@_tool()
 def tool_remove_attachment(note_id: int, file_name: str, confirm: StrictBool) -> dict:
     """Remove an attachment from a note by file name — IRREVERSIBLE.
 
@@ -448,7 +481,7 @@ def tool_remove_attachment(note_id: int, file_name: str, confirm: StrictBool) ->
     return {"removed": file_name}
 
 
-@mcp.tool()
+@_tool()
 def tool_reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:
     """Re-extract attachments that predate the #148/#149 extraction, safely.
 
@@ -474,7 +507,7 @@ def tool_reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dic
 # Search
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_search_notes(query: str, project_id: int = 0) -> list[dict]:
     """Search notes AND extracted attachment text (case-insensitive substring).
 
@@ -494,7 +527,7 @@ def tool_search_notes(query: str, project_id: int = 0) -> list[dict]:
     return search_notes(query, project_id)
 
 
-@mcp.tool()
+@_tool()
 def tool_search_contacts(query: str, project_id: int = 0) -> list[dict]:
     """Search contacts by name, role, email, or company (case-insensitive).
 
@@ -508,7 +541,7 @@ def tool_search_contacts(query: str, project_id: int = 0) -> list[dict]:
 # Knowledge
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_list_knowledge(project_type: str) -> list[dict]:
     """List all knowledge topics available for a given project type.
 
@@ -518,7 +551,7 @@ def tool_list_knowledge(project_type: str) -> list[dict]:
     return list_knowledge(project_type)
 
 
-@mcp.tool()
+@_tool()
 def tool_get_knowledge(project_type: str, topic: str) -> dict | None:
     """Read a knowledge file by project type and topic name.
 
@@ -528,7 +561,7 @@ def tool_get_knowledge(project_type: str, topic: str) -> dict | None:
     return get_knowledge(project_type, topic)
 
 
-@mcp.tool()
+@_tool()
 def tool_get_all_knowledge(project_type: str) -> list[dict]:
     """Load ALL knowledge files for a project type in one call.
 
@@ -538,7 +571,7 @@ def tool_get_all_knowledge(project_type: str) -> list[dict]:
     return get_all_knowledge(project_type)
 
 
-@mcp.tool()
+@_tool()
 def tool_save_knowledge(project_type: str, topic: str, content: str) -> dict:
     """Write or overwrite a knowledge file.
 
@@ -549,7 +582,7 @@ def tool_save_knowledge(project_type: str, topic: str, content: str) -> dict:
     return save_knowledge(project_type, topic, content)
 
 
-@mcp.tool()
+@_tool()
 def tool_delete_knowledge(project_type: str, topic: str) -> bool:
     """Delete a knowledge file. Returns True if deleted, False if not found."""
     return delete_knowledge(project_type, topic)
@@ -559,7 +592,7 @@ def tool_delete_knowledge(project_type: str, topic: str) -> bool:
 # Project Types
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_list_project_types() -> list[dict]:
     """List all available project types: built-in and user-defined custom types.
 
@@ -569,7 +602,7 @@ def tool_list_project_types() -> list[dict]:
     return list_project_types()
 
 
-@mcp.tool()
+@_tool()
 def tool_get_project_type(type_name: str) -> dict | None:
     """Get project type details by name.
 
@@ -580,7 +613,7 @@ def tool_get_project_type(type_name: str) -> dict | None:
     return get_project_type(type_name)
 
 
-@mcp.tool()
+@_tool()
 def tool_create_project_type(
     name: str,
     description: str = "",
@@ -598,7 +631,7 @@ def tool_create_project_type(
     return create_project_type(name, description, phases, contacts)
 
 
-@mcp.tool()
+@_tool()
 def tool_delete_project_type(type_name: str) -> dict:
     """Delete a custom project type.
 
@@ -608,7 +641,7 @@ def tool_delete_project_type(type_name: str) -> dict:
     return delete_project_type(type_name)
 
 
-@mcp.tool()
+@_tool()
 def tool_get_project_template(project_type: str = "generic") -> dict:
     """Return the fillable template for a project type.
 
@@ -622,7 +655,7 @@ def tool_get_project_template(project_type: str = "generic") -> dict:
     return get_project_template(project_type)
 
 
-@mcp.tool()
+@_tool()
 def tool_create_project_from_template(
     template_content: str = "",
     file_path: str = "",
@@ -643,7 +676,7 @@ def tool_create_project_from_template(
 # Reports  (static HTML export, issue #26)
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_generate_report(
     project_id: int | None = None,
     report_type: str = "full",
@@ -670,7 +703,7 @@ def tool_generate_report(
 # Overview  (generated per-project coverage file, project-hub#153)
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_generate_overview(project_id: int) -> dict:
     """Regenerate the project's Markdown overview file on demand.
 
@@ -689,7 +722,7 @@ def tool_generate_overview(project_id: int) -> dict:
     return generate_overview(project_id)
 
 
-@mcp.tool()
+@_tool()
 def tool_project_coverage(project_id: int) -> dict:
     """Report what search and resume actually cover for a project (project-hub#154).
 
@@ -717,7 +750,7 @@ def tool_project_coverage(project_id: int) -> dict:
 # Export / Import  (multi-user / shared-DB handoff)
 # ---------------------------------------------------------------------------
 
-@mcp.tool()
+@_tool()
 def tool_export_project(project_id: int, output_path: str = "") -> dict:
     """Export a project with all contacts, notes, and linked projects as a portable JSON file.
 
@@ -731,7 +764,7 @@ def tool_export_project(project_id: int, output_path: str = "") -> dict:
     return export_project(project_id, output_path)
 
 
-@mcp.tool()
+@_tool()
 def tool_import_project(json_path: str, merge_strategy: str = "skip") -> dict:
     """Import a project from a JSON file created by tool_export_project.
 
@@ -748,7 +781,7 @@ def tool_import_project(json_path: str, merge_strategy: str = "skip") -> dict:
     return import_project(json_path, merge_strategy)
 
 
-@mcp.tool()
+@_tool()
 def tool_sync_knowledge_templates(force: bool = False) -> dict:
     """Compare bundled plugin templates with the user's installed knowledge files.
 

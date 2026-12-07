@@ -77,7 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Fixed
-- Nothing yet
+- Tool errors now reach the model with their reason ("File not found: …", "Note not found:
+  …", the paths of files that could not be deleted) instead of only "Error executing tool
+  <name>". Every tool turns an anticipated `ValueError` or `OSError` into a tool error with
+  the same text; other exceptions stay hidden as before (#165)
 
 ### Security
 - Nothing yet
