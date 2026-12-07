@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sys
 import tempfile
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from tools.attachments import (
     list_attachments,
     remove_attachment,
 )
+from tools.eml_extract import EmlParseError, extract_eml_text
 from tools.notes import add_note, get_note
 from tools.projects import create_project
 
@@ -850,3 +853,190 @@ def test_attach_files_one_failing_file_does_not_abort_status_reporting(project, 
     assert result["attached"][0]["text_status"] == "extracted"
     assert "sha256" in result["attached"][0]
     assert len(result["failed"]) == 1
+
+
+# --- .eml clean-text extraction (project-hub#148) ---
+
+def _build_rich_eml(pdf_payload: bytes = b"%PDF-1.4 fake") -> bytes:
+    """Synthetic mail (no real data): HTML body with umlauts (serialized as
+    quoted-printable/base64 by the stdlib), an inline PNG logo, and a PDF attachment."""
+    msg = EmailMessage()
+    msg["From"] = "Alice <alice@example.com>"
+    msg["To"] = "Bob <bob@example.com>"
+    msg["Cc"] = "Carol <carol@example.com>"
+    msg["Date"] = "Mon, 01 Dec 2026 10:00:00 +0100"
+    msg["Subject"] = "Entscheidung über Option Ä"
+    msg.set_content(
+        "<html><body><p>Grüße, die Entscheidung fällt für Option A — süß!</p></body></html>",
+        subtype="html",
+    )
+    msg.add_attachment(
+        b"\x89PNG\r\n\x1a\nFAKE-LOGO",
+        maintype="image",
+        subtype="png",
+        filename="logo.png",
+        disposition="inline",
+    )
+    msg.add_attachment(pdf_payload, maintype="application", subtype="pdf", filename="rechnung.pdf")
+    return msg.as_bytes()
+
+
+def test_eml_sibling_has_headers_umlauts_and_attachment_text(tmp_path):
+    dest_dir = tmp_path / "attachments"
+    dest_dir.mkdir()
+    dest = dest_dir / "mail.eml"
+    dest.write_bytes(_build_rich_eml())
+
+    text = extract_eml_text(
+        dest, convert_attachment=lambda payload, name: "RECHNUNG GESAMT 42 EUR"
+    )
+
+    # readable header block
+    assert "**From:** Alice <alice@example.com>" in text
+    assert "**Cc:** Carol <carol@example.com>" in text
+    assert "Entscheidung über Option Ä" in text
+    # decoded body with real umlauts (not quoted-printable, not HTML tags)
+    assert "Grüße, die Entscheidung fällt für Option A" in text
+    assert "=C3=" not in text
+    assert "<p>" not in text
+    # PDF attachment section present; inline image skipped
+    assert "## Anhang: rechnung.pdf (application/pdf)" in text
+    assert "RECHNUNG GESAMT 42 EUR" in text
+    assert "logo.png" not in text
+
+
+def test_eml_sibling_has_no_base64_and_is_small(tmp_path):
+    raw = _build_rich_eml(pdf_payload=bytes(50_000))  # large zero-filled "PDF"
+    dest = tmp_path / "big.eml"
+    dest.write_bytes(raw)
+
+    text = extract_eml_text(
+        dest, convert_attachment=lambda payload, name: "RECHNUNG 42"
+    )
+
+    assert len(text) < 0.05 * len(raw)
+    # no long base64 run leaked into the sibling
+    assert re.search(r"[A-Za-z0-9+/]{200}", text) is None
+
+
+def test_eml_plain_text_body(tmp_path):
+    msg = EmailMessage()
+    msg["From"] = "a@example.com"
+    msg["Subject"] = "Nur Text"
+    msg.set_content("Einfacher Körper ohne HTML.")
+    dest = tmp_path / "plain.eml"
+    dest.write_bytes(msg.as_bytes())
+
+    text = extract_eml_text(dest)
+
+    assert "Einfacher Körper ohne HTML." in text
+
+
+def test_eml_multipart_alternative_prefers_plain(tmp_path):
+    msg = EmailMessage()
+    msg["From"] = "a@example.com"
+    msg["Subject"] = "Alt"
+    msg.set_content("Klartext-Variante mit Grüßen.")
+    msg.add_alternative("<html><body><p>HTML-Variante</p></body></html>", subtype="html")
+    dest = tmp_path / "alt.eml"
+    dest.write_bytes(msg.as_bytes())
+
+    text = extract_eml_text(dest)
+
+    assert "Klartext-Variante mit Grüßen." in text
+    assert "HTML-Variante" not in text
+
+
+def test_eml_iso_8859_1_charset_decodes(tmp_path):
+    raw = (
+        b"From: a@example.com\r\n"
+        b"Subject: Latin1\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: text/plain; charset=ISO-8859-1\r\n"
+        b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+        + "Grüße aus München".encode("iso-8859-1")
+        + b"\r\n"
+    )
+    dest = tmp_path / "latin1.eml"
+    dest.write_bytes(raw)
+
+    text = extract_eml_text(dest)
+
+    assert "Grüße aus München" in text
+
+
+def test_eml_corrupt_raises_parse_error(tmp_path):
+    import os
+    dest = tmp_path / "broken.eml"
+    dest.write_bytes(os.urandom(300))
+
+    with pytest.raises(EmlParseError):
+        extract_eml_text(dest)
+
+
+def test_convert_eml_sibling_corrupt_yields_failed_no_sibling(tmp_path):
+    import os
+    dest = tmp_path / "broken.eml"
+    dest.write_bytes(os.urandom(300))
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "failed"
+    assert text_path is None
+    assert not dest.with_name("broken.eml.md").exists()
+
+
+def test_convert_eml_sibling_extracted(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        attachments_module, "_extract_bytes_via_markitdown",
+        lambda payload, name: "RECHNUNG GESAMT 42 EUR",
+    )
+    dest = tmp_path / "mail.eml"
+    dest.write_bytes(_build_rich_eml())
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "extracted"
+    assert text_path == str(dest.with_name("mail.eml.md"))
+    sibling_text = Path(text_path).read_text(encoding="utf-8")
+    assert "Grüße, die Entscheidung fällt für Option A" in sibling_text
+    assert "RECHNUNG GESAMT 42 EUR" in sibling_text
+
+
+def test_convert_eml_sibling_never_overwrites_existing(tmp_path):
+    dest = tmp_path / "mail.eml"
+    dest.write_bytes(_build_rich_eml())
+    existing = dest.with_name("mail.eml.md")
+    existing.write_text("pre-existing, do not touch")
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "failed"
+    assert text_path is None
+    assert existing.read_text() == "pre-existing, do not touch"
+
+
+def test_attach_file_eml_records_extracted_status(project, note, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        attachments_module, "_extract_bytes_via_markitdown",
+        lambda payload, name: "RECHNUNG GESAMT 42 EUR",
+    )
+    src = tmp_path / "decision.eml"
+    src.write_bytes(_build_rich_eml())
+
+    result = attach_file(note["id"], str(src), home_override=_HOME)
+
+    assert result["text_status"] == "extracted"
+    assert result["text_path"].endswith("decision.eml.md")
+    sibling_text = Path(result["text_path"]).read_text(encoding="utf-8")
+    assert "**Subject:** Entscheidung über Option Ä" in sibling_text
+    assert "RECHNUNG GESAMT 42 EUR" in sibling_text
+
+
+def test_extract_bytes_via_markitdown_roundtrips_real_text(tmp_path):
+    # Proves the temp-file wiring to the real MarkItDown backend works for a
+    # simple inner attachment (no fragile hand-crafted PDF needed).
+    out = attachments_module._extract_bytes_via_markitdown(b"hallo welt inhalt", "note.txt")
+
+    assert out is not None
+    assert "hallo welt inhalt" in out

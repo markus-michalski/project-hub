@@ -2,7 +2,10 @@
 
 Every file copy also generates a best-effort `<name>.md` sibling (via MarkItDown)
 so the text content of PDFs/DOCX/XLSX etc. is available without re-parsing the
-binary on every read. Images are skipped (no real OCR). See _convert_to_markdown_sibling().
+binary on every read. Images are skipped (no real OCR); `.eml` mails are parsed into
+clean text by the stdlib path (tools/eml_extract.py) instead of MarkItDown's raw MIME
+dump. Each attachment records a reading status and content hash (project-hub#149).
+See _convert_to_markdown_sibling().
 """
 from __future__ import annotations
 
@@ -10,10 +13,12 @@ import hashlib
 import json
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
 from .db import db_connection
+from .eml_extract import EmlParseError, extract_eml_text
 from .notes import get_note
 from .projects import get_project_by_id
 
@@ -107,6 +112,10 @@ def _convert_to_markdown_sibling(dest: Path) -> tuple[str, Optional[str]]:
         # Already readable text — the copied file itself is the text, nothing to
         # extract and no sibling to write (which would also be a pointless `.md.md`).
         return "extracted", str(dest)
+    if suffix == ".eml":
+        # MarkItDown turns .eml into a raw MIME dump; use the stdlib parser instead
+        # (project-hub#148). A parse failure yields `failed`, never a raw-dump sibling.
+        return _convert_eml_sibling(dest)
     sibling = dest.with_name(dest.name + ".md")
     if sibling.exists():
         return "failed", None
@@ -131,6 +140,66 @@ def _convert_to_markdown_sibling(dest: Path) -> tuple[str, Optional[str]]:
     except OSError as exc:
         print(
             f"[project-hub] WARNING: Could not write Markdown sibling for {dest.name}: {exc}",
+            file=sys.stderr,
+        )
+        return "failed", None
+    return "extracted", str(sibling)
+
+
+def _extract_bytes_via_markitdown(payload: bytes, filename: str) -> Optional[str]:
+    """Extract text from an inner mail attachment's raw bytes via MarkItDown.
+
+    MarkItDown works on paths, so the bytes are written to a short-lived temp file
+    carrying the attachment's own suffix (so the right converter is chosen) and
+    removed again. Returns the extracted text, or None when nothing could be read.
+    """
+    markitdown = _get_markitdown()
+    if markitdown is None:
+        return None
+    suffix = Path(filename).suffix or ".bin"
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(payload)
+            tmp_path = Path(tmp.name)
+        result = markitdown.convert(str(tmp_path))
+        return result.markdown.strip() or None
+    except Exception as exc:
+        print(
+            f"[project-hub] WARNING: inner .eml attachment {filename} not extracted: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _convert_eml_sibling(dest: Path) -> tuple[str, Optional[str]]:
+    """Write a clean-text sibling for a `.eml` attachment (project-hub#148).
+
+    Returns `(text_status, text_path)` with the same vocabulary as
+    `_convert_to_markdown_sibling`. Never overwrites an existing sibling, and on a
+    parse failure returns `failed` without writing anything — no raw-dump fallback.
+    """
+    sibling = dest.with_name(dest.name + ".md")
+    if sibling.exists():
+        return "failed", None
+    try:
+        text = extract_eml_text(dest, convert_attachment=_extract_bytes_via_markitdown).strip()
+    except EmlParseError as exc:
+        print(f"[project-hub] WARNING: .eml parse failed for {dest.name}: {exc}", file=sys.stderr)
+        return "failed", None
+    except Exception as exc:
+        print(f"[project-hub] WARNING: .eml extraction failed for {dest.name}: {exc}", file=sys.stderr)
+        return "failed", None
+    if not text:
+        return "empty", None
+    try:
+        sibling.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        print(
+            f"[project-hub] WARNING: Could not write .eml sibling for {dest.name}: {exc}",
             file=sys.stderr,
         )
         return "failed", None
