@@ -563,6 +563,35 @@ def test_remove_attachment_reports_a_text_sibling_that_could_not_be_deleted(proj
     assert str(sibling) in str(excinfo.value)
 
 
+def test_remove_attachment_still_deletes_the_sibling_when_the_original_cannot_be_deleted(
+    project, note, tmp_path, monkeypatch
+):
+    f = tmp_path / "report.txt"
+    f.write_text("important content")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+    original = Path(info["path"])
+    sibling = Path(info["text_path"])
+    assert sibling != original
+
+    real_unlink = Path.unlink
+
+    def unlink_failing_for_original(self, missing_ok=False):
+        if self == original:
+            raise OSError("simulated original unlink failure")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink_failing_for_original)
+        with pytest.raises(OSError, match="simulated original unlink failure") as excinfo:
+            remove_attachment(note["id"], "report.txt", confirm=True)
+
+    assert original.exists()
+    assert not sibling.exists()
+    assert list_attachments(note["id"]) == []
+    assert str(original) in str(excinfo.value)
+    assert str(sibling) not in str(excinfo.value)
+
+
 def test_remove_attachment_drops_legacy_duplicate_entries_of_the_same_file(project, note, sample_file):
     # Before #79, attaching the same file twice stored two entries with the same name and
     # path. Removing one deletes the shared file, so no entry may be left pointing at it.
