@@ -46,9 +46,14 @@ freshly-cleaned sandbox calling this skill again is the normal case skill-rollou
 
 ### 3. Delete — full teardown, one call
 
-`tool_delete_project(target)`. Deleting the project cascades to its contacts, notes, and any
+`tool_delete_project(target, confirm=true)`. Deleting the project cascades to its contacts, notes, and any
 project-links automatically (`ON DELETE CASCADE` in project-hub's schema) — do not delete contacts/
 notes individually first, the cascade already covers them in this one call.
+
+The tool refuses without `confirm=true` (the JSON boolean, project-hub#163). Here the confirmation
+is the step 1 prefix gate: this skill only ever runs on explicit automation request and only on a
+`zz-sandbox-` target, so no question is asked. Never pass `confirm=true` for a target that did not
+pass step 1.
 
 ### 4. Confirm via independent read
 

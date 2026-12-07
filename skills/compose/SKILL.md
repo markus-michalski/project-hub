@@ -205,11 +205,22 @@ combined with the imported data.
    default) if the user doesn't state a preference:
    - `skip` — abort if a project with the same slug already exists (safe default)
    - `rename` — insert with a unique slug suffix, existing project untouched
-   - `overwrite` — deletes the existing project **and all of its contacts and notes**, then
-     re-inserts from the export (**destructive** — only use on explicit user confirmation, never
-     as a silent retry after `skip` reports a conflict)
-3. Call MCP `tool_import_project(json_path, merge_strategy)`. This raises instead of returning a
-   result dict for these cases — handle each before showing anything:
+   - `overwrite` — deletes the existing project **with all of its contacts, notes, its docs folder
+     and every attachment**, then re-inserts from the export. **Irreversible:** the export contains
+     no attachments, so they are gone for good, and an attachment is often the only copy of a
+     document. Never a silent retry after `skip` reports a conflict.
+3. Call MCP `tool_import_project(json_path, merge_strategy)`. For `overwrite`, first call it with
+   `merge_strategy="skip"`: without a conflict that already imports the project and nothing is
+   deleted, so stop there and show the result. If it reports an existing project, ask in a message
+   that asks nothing else, naming the slug from the reason: "Das bestehende Projekt '{slug}' wird
+   mit allen Kontakten, Notizen, dem Dokumente-Ordner und allen Anhängen unwiderruflich gelöscht —
+   die Anhänge sind im Export nicht enthalten. Wirklich überschreiben? (ja/nein)". The answer must
+   come from a user message sent *after* this question; choosing `overwrite` in step 2 does not
+   count as the yes. Only on a clear yes call
+   `tool_import_project(json_path, merge_strategy="overwrite", confirm=true)`; anything else →
+   nothing is imported or deleted, say so. The tool refuses `overwrite` without `confirm=true`
+   (the JSON boolean, project-hub#163). The call raises instead of returning a result dict for
+   these cases — handle each before showing anything:
    - File doesn't exist at the given path → tell the user, ask them to re-check/re-enter it (back to
      step 1).
    - Unsupported/mismatched `export_version` → tell the user this export file isn't compatible with
@@ -225,7 +236,8 @@ combined with the imported data.
      project had some.
    - If `imported` is false (e.g. `skip` hit an existing slug): tell the user plainly that the import
      was skipped/aborted and why, and ask whether they want to retry with `rename` or `overwrite`
-     instead — never retry automatically.
+     instead — never retry automatically. A retry with `overwrite` still needs the named question
+     from step 3 and a later yes before `confirm=true` is passed.
 
 ## Context Usage
 

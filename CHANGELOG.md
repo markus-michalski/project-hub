@@ -69,6 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the files are deleted, so a failed deletion leaves a recoverable file instead of a
   reference to a deleted one, and the error names every path left on disk. Callers of the
   MCP tool must pass `confirm=True` (#126)
+- `tool_delete_project` now requires `confirm=True` (no default, a real boolean) and refuses
+  anything else before looking up the project: it deletes the notes, contacts and the whole
+  docs folder with every attachment. `tool_import_project` with `merge_strategy="overwrite"`
+  needs `confirm=True` too, because it deletes the existing project the same way and the
+  export contains no attachments. The compose skill first tries `skip`, and only on a conflict
+  asks a yes/no question naming the project before overwriting; delete-testdata confirms
+  through its `zz-sandbox-` prefix gate. Callers of these tools must pass `confirm=True` (#163)
 
 ### Deprecated
 - Nothing yet

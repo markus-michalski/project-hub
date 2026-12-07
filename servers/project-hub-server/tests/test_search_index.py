@@ -357,7 +357,7 @@ def test_sync_hooks_no_op_without_index(project, tmp_path):
 def test_imported_notes_are_indexed(project, tmp_path):
     add_note(project["id"], "Exported", "imported-note-term")
     export = export_project(project["id"], str(tmp_path / "export.json"))
-    delete_project(project["slug"])
+    delete_project(project["slug"], confirm=True)
     assert search_index_rows("imported-note-term") == []
 
     result = import_project(export["path"])
@@ -372,7 +372,7 @@ def test_delete_project_removes_its_index_rows(project, tmp_path):
     note = add_note(project["id"], "Gone", "deleted-project-term")
     _attach_markdown(note["id"], tmp_path, "p.md", "deleted-project-attachment-term")
 
-    delete_project(project["slug"])
+    delete_project(project["slug"], confirm=True)
 
     assert search_index_rows("deleted-project-term") == []
     assert search_index_rows("deleted-project-attachment-term") == []

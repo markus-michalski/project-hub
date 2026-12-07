@@ -144,8 +144,14 @@ def update_project(identifier: str, **fields) -> Optional[dict]:
         return get_project(identifier)
 
 
-def delete_project(identifier: str) -> bool:
+def delete_project(identifier: str, *, confirm: bool) -> bool:
     """Delete a project by slug or name (case-insensitive).
+
+    confirm: MUST be exactly ``True`` — keyword-only, no default, so every caller passes
+    it explicitly. Anything else raises ``ValueError`` before the project is even looked
+    up (project-hub#163). Pass ``True`` only after the user named this project in an
+    explicit yes: the docs folder goes with it, and attachments are often the only copy
+    of a document (#134). Exports contain no attachments.
 
     Cascades to its non-shared contacts, notes, and project_links via ON DELETE
     CASCADE. Shared contacts (is_shared=True) are re-parented to another
@@ -159,6 +165,11 @@ def delete_project(identifier: str) -> bool:
     contacts/notes are cascade-deleted from the DB but their .md files on disk
     are not).
     """
+    if confirm is not True:
+        raise ValueError(
+            "delete_project was called without user confirmation (confirm=True required)"
+        )
+
     with db_connection() as conn:
         with conn:
             row = conn.execute(

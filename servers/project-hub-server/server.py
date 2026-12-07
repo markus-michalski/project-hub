@@ -196,27 +196,31 @@ def tool_update_project(
 
 
 @_tool()
-def tool_delete_project(identifier: str) -> bool:
-    """Delete ANY project by slug or name — general-purpose, irreversible, no
+def tool_delete_project(identifier: str, confirm: StrictBool) -> bool:
+    """Delete ANY project by slug or name — general-purpose, IRREVERSIBLE, no
     built-in scope restriction to test/sandbox data.
 
+    confirm: MUST be the JSON boolean true — no default, every caller passes it
+    explicitly. Strings or numbers such as "yes", "true" or 1 are rejected, and false
+    raises before the project is looked up (project-hub#163). Pass true only after the
+    user named this project in an explicit yes, given in a message after the question.
+
     Cascades to its non-shared contacts, notes, and project links; clears the
-    active session and removes the project's docs folder from disk. Shared
+    active session and removes the project's docs folder from disk, attachments
+    included (often the only copy; exports do not contain them). Shared
     contacts (is_shared=True) are re-parented to another surviving project
     first — they are explicitly cross-project, so deleting whichever project
     happens to own the row must not remove it for every other project
     surfacing it too. Only if this is the last remaining project (nothing to
     re-parent to) are they cascade-deleted along with it. Callers (e.g. the
-    delete-testdata skill) are responsible for their own safety checks before
-    calling this — a materially larger blast radius than tool_delete_contact/
-    tool_delete_note (which only ever remove one row each), even though none
-    of the three have a built-in domain guard. Added for the
+    delete-testdata skill) remain responsible for their own scope checks — the
+    confirm flag only catches accidental or malformed calls. Added for the
     create-testdata/reset-testdata/delete-testdata sandbox convention
     (project-hub#82) — there is no other way to fully remove a project, since
     its slug is UNIQUE and a soft-delete would block re-creation — but it is
     not restricted to that use.
     """
-    return delete_project(identifier)
+    return delete_project(identifier, confirm=confirm)
 
 
 @_tool()
@@ -771,20 +775,28 @@ def tool_export_project(project_id: int, output_path: str = "") -> dict:
 
 
 @_tool()
-def tool_import_project(json_path: str, merge_strategy: str = "skip") -> dict:
+def tool_import_project(
+    json_path: str, merge_strategy: str = "skip", confirm: StrictBool = False
+) -> dict:
     """Import a project from a JSON file created by tool_export_project.
 
     merge_strategy controls what happens when a project with the same slug exists:
       skip      — abort and return {"imported": False} (safe default)
       rename    — insert with a unique slug suffix
-      overwrite — replace the existing project (destructive!)
+      overwrite — replace the existing project — IRREVERSIBLE: deletes it with its
+                  contacts, notes, docs folder and attachments, which the export does
+                  not contain. Requires confirm=true (the JSON boolean; anything else is
+                  refused before the file is read, project-hub#163). Pass it only after
+                  the user named the project in an explicit yes to that loss.
+
+    confirm is ignored for skip and rename.
 
     Linked projects are restored by slug if the linked project already exists in
     this DB; otherwise they are skipped and listed under "links_not_restored".
 
     Returns a summary with project name, slug, and counts.
     """
-    return import_project(json_path, merge_strategy)
+    return import_project(json_path, merge_strategy, confirm=confirm)
 
 
 @_tool()

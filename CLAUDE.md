@@ -97,15 +97,25 @@ Anti-Patterns section below.
   casual mid-conversation imports too, not just structured `/project-hub:add-note` runs. Real,
   unrecoverable data loss already happened this way (project-hub#134): a referenced folder was
   analyzed, summarized, and then deleted before any of it was attached.
-- **NEVER** call `tool_remove_attachment` with `confirm=True` without a named yes/no question for
-  that exact attachment, answered in a later user message (`/project-hub:edit-note` Step 5). The
-  tool deletes the file and its extracted text from disk with no undo, and an attachment is often
-  the only copy (see project-hub#134 above). It is the one tool that enforces confirmation itself:
-  `confirm` is required, has no default, must be the JSON boolean `true` (no `"yes"` or `1`), and
-  anything else raises before any lookup (project-hub#126). That guard mainly catches an
-  accidental or malformed call — the same actor that decides to delete also passes `confirm=True`,
-  so the real safeguard remains the skill's question. It is a deliberate, narrow exception, not a
-  precedent: confirmation for other destructive tools stays in the calling skill.
+- **NEVER** pass `confirm=true` to a tool that destroys attachments without a named yes/no
+  question, answered in a later user message. Three calls take it:
+  - `tool_remove_attachment` — the question names that exact attachment
+    (`/project-hub:edit-note` Step 5; project-hub#126)
+  - `tool_delete_project` — the question names the project; it deletes the notes, non-shared
+    contacts and the whole docs folder with every attachment (project-hub#163). The only caller,
+    `/project-hub:delete-testdata`, confirms through its `zz-sandbox-` prefix gate instead.
+  - `tool_import_project(..., merge_strategy="overwrite")` — the question names the existing
+    project and says its attachments are lost, since exports contain none
+    (`/project-hub:compose` Step 9)
+
+  There is no undo, and an attachment is often the only copy (see project-hub#134 above). These
+  tools enforce the confirmation themselves: `confirm` must be the JSON boolean `true` (no `"yes"`
+  or `1`), and anything else raises before any lookup. That guard mainly catches an accidental or
+  malformed call — the same actor that decides to delete also passes `confirm=true`, so the real
+  safeguard remains the skill's question. The exception covers only tools that destroy
+  attachments; confirmation for other destructive tools stays in the calling skill.
+  `tool_delete_note` takes no `confirm`: it refuses while the note still has attachments and names
+  them, so they go through `tool_remove_attachment` first (project-hub#164).
 - **NEVER** treat `/project-hub:create-testdata`, `/project-hub:reset-testdata`, or
   `/project-hub:delete-testdata` as conversational skills — they exist solely for
   skill-rollout's live-tier sandbox testing (project-hub#82), gated by

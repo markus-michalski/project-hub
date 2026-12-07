@@ -88,7 +88,7 @@ def test_overwrite_replaces_project(tmp_path):
     p = create_project("Overwrite Target")
     export_result = export_project(p["id"], str(tmp_path / "export.json"))
 
-    result = import_project(export_result["path"], merge_strategy="overwrite")
+    result = import_project(export_result["path"], merge_strategy="overwrite", confirm=True)
     assert result["imported"] is True
     restored = get_project(result["slug"])
     assert restored is not None
@@ -105,7 +105,7 @@ def test_overwrite_active_project_clears_session_fk(tmp_path):
     export_result = export_project(p["id"], str(tmp_path / "export.json"))
 
     # This must not raise sqlite3.IntegrityError
-    result = import_project(export_result["path"], merge_strategy="overwrite")
+    result = import_project(export_result["path"], merge_strategy="overwrite", confirm=True)
     assert result["imported"] is True
 
 
@@ -117,7 +117,7 @@ def test_overwrite_shared_contacts_are_reparented(tmp_path):
 
     export_result = export_project(p["id"], str(tmp_path / "export.json"))
 
-    result = import_project(export_result["path"], merge_strategy="overwrite")
+    result = import_project(export_result["path"], merge_strategy="overwrite", confirm=True)
     assert result["imported"] is True
 
     # The shared contact must still exist somewhere (re-parented to survivor)

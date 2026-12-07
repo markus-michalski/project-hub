@@ -103,7 +103,7 @@ class TestImportProject:
     def test_import_overwrite_on_conflict(self, populated_project, tmp_path, monkeypatch):
         monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
         export_path = self._make_export(populated_project, tmp_path)
-        result = import_project(export_path, merge_strategy="overwrite")
+        result = import_project(export_path, merge_strategy="overwrite", confirm=True)
 
         assert result["imported"] is True
         assert result["slug"] == populated_project["slug"]
@@ -222,7 +222,7 @@ class TestExportImportLinks:
         # Do NOT delete the original — forces merge_strategy="overwrite", which
         # deletes (cascading the old project_links row) and re-inserts under the
         # same slug but a new project id.
-        result = import_project(dest, merge_strategy="overwrite")
+        result = import_project(dest, merge_strategy="overwrite", confirm=True)
 
         assert result["imported"] is True
         assert result["slug"] == populated_project["slug"]
@@ -329,3 +329,90 @@ class TestExportImportLinks:
         assert result["imported"] is True
         assert result["links"] == 0
         assert result["links_not_restored"] == []
+
+
+# ---------------------------------------------------------------------------
+# overwrite deletes the existing project with its docs folder, and the export holds no
+# attachments: it needs an explicit confirmation (project-hub#163).
+# ---------------------------------------------------------------------------
+
+
+def _attachment_marker(project):
+    from pathlib import Path
+
+    marker = Path(project["docs_path"]) / "attachments" / "only-copy.pdf"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_bytes(b"%PDF only copy")
+    return marker
+
+
+@pytest.mark.parametrize("value", [False, None, 1, "yes"])
+def test_import_overwrite_refuses_without_confirm(populated_project, tmp_path, value):
+    from tools.projects import get_project
+
+    marker = _attachment_marker(populated_project)
+    dest = str(tmp_path / "export.json")
+    export_project(populated_project["id"], dest)
+
+    with pytest.raises(ValueError, match="confirm=True"):
+        import_project(dest, merge_strategy="overwrite", confirm=value)
+
+    existing = get_project(populated_project["slug"])
+    assert existing is not None
+    assert existing["id"] == populated_project["id"]
+    assert marker.exists()
+
+
+def test_import_overwrite_is_the_only_strategy_that_needs_confirm(populated_project, tmp_path, monkeypatch):
+    monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
+    dest = str(tmp_path / "export.json")
+    export_project(populated_project["id"], dest)
+
+    assert import_project(dest, merge_strategy="skip")["imported"] is False
+    assert import_project(dest, merge_strategy="rename")["imported"] is True
+
+
+def _call_tool(name, arguments):
+    import asyncio
+
+    from server import mcp
+
+    return asyncio.run(mcp.call_tool(name, arguments))
+
+
+@pytest.mark.parametrize("value", ["yes", "true", 1, False])
+def test_tool_import_overwrite_refuses_anything_but_true_through_mcp(populated_project, tmp_path, value):
+    from mcp.server.mcpserver.exceptions import ToolError
+    from tools.projects import get_project
+
+    marker = _attachment_marker(populated_project)
+    dest = str(tmp_path / "export.json")
+    export_project(populated_project["id"], dest)
+
+    with pytest.raises(ToolError):
+        _call_tool(
+            "tool_import_project",
+            {"json_path": dest, "merge_strategy": "overwrite", "confirm": value},
+        )
+
+    assert get_project(populated_project["slug"])["id"] == populated_project["id"]
+    assert marker.exists()
+
+
+def test_tool_import_overwrite_with_confirm_true_replaces_the_project(
+    populated_project, tmp_path, monkeypatch
+):
+    from tools.projects import get_project
+
+    monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
+    marker = _attachment_marker(populated_project)
+    dest = str(tmp_path / "export.json")
+    export_project(populated_project["id"], dest)
+
+    _call_tool(
+        "tool_import_project",
+        {"json_path": dest, "merge_strategy": "overwrite", "confirm": True},
+    )
+
+    assert get_project(populated_project["slug"])["id"] != populated_project["id"]
+    assert not marker.exists()
