@@ -101,8 +101,8 @@ Anti-Patterns section below.
   for that exact attachment, answered in a later user message (`/project-hub:edit-note` Step 5).
   The tool deletes the file and its extracted text from disk with no undo, and an attachment is
   often the only copy (see project-hub#134 above). It is the one tool that enforces confirmation
-  itself: `confirm` is required, has no default, and anything but `True` raises before any
-  lookup (project-hub#126). That guard mainly catches an accidental or malformed call — the same
+  itself: `confirm` is required, has no default, must be the JSON boolean `true` (no `"yes"`
+  or `1`), and anything else raises before any lookup (project-hub#126). That guard mainly catches an accidental or malformed call — the same
   actor that decides to delete also passes `confirm=True`, so the real safeguard remains the
   skill's question. It is a deliberate, narrow exception, not a precedent: confirmation for other
   destructive tools stays in the calling skill.

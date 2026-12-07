@@ -5,6 +5,7 @@ Provides persistent project management: projects, contacts, notes, and session t
 from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import StrictBool
 from tools.attachments import (
     attach_file,
     attach_files,
@@ -429,17 +430,19 @@ def tool_list_attachments(note_id: int) -> list[dict]:
 
 
 @mcp.tool()
-def tool_remove_attachment(note_id: int, file_name: str, confirm: bool) -> dict:
+def tool_remove_attachment(note_id: int, file_name: str, confirm: StrictBool) -> dict:
     """Remove an attachment from a note by file name — IRREVERSIBLE.
 
     Permanently deletes the file and its generated text sibling from disk (no trash, no
     dry-run) and removes the reference from the DB, the search index and the overview.
 
-    confirm: MUST be true — no default, every caller passes it explicitly. Raises
-    ValueError otherwise, before doing anything else. Pass true only after showing the
+    confirm: MUST be the JSON boolean true — no default, every caller passes it
+    explicitly. Strings or numbers such as "yes", "true" or 1 are rejected, and false
+    raises ValueError before anything else happens. Pass true only after showing the
     user the exact attachment name and getting an explicit yes in a separate message
     (see /project-hub:edit-note). Attachments are often the only copy of a document.
-    Raises ValueError if the note or attachment is not found.
+    Raises ValueError if the note or attachment is not found, and OSError naming the
+    path(s) left on disk if a file cannot be deleted (the note no longer references it).
     """
     remove_attachment(note_id, file_name, confirm=confirm)
     return {"removed": file_name}

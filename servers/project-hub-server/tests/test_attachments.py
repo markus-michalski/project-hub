@@ -516,6 +516,10 @@ def test_remove_attachment_updates_db_and_index_before_deleting_files(project, n
     f = tmp_path / "decision.md"
     f.write_text("zebraquokka decision text")
     info = attach_file(note["id"], str(f), home_override=_HOME)
+    # Prove the index held the attachment, so "no hit afterwards" means something.
+    assert [r for r in search_notes("zebraquokka") if r["source_type"] == "attachment"]
+    overview = Path(project["docs_path"]) / "_overview.md"
+    assert "decision.md" in overview.read_text(encoding="utf-8")
 
     def failing_unlink(self, missing_ok=False):
         raise OSError("simulated unlink failure")
@@ -523,12 +527,60 @@ def test_remove_attachment_updates_db_and_index_before_deleting_files(project, n
     # A scoped patch: monkeypatch.undo() would also revert the conftest's DB redirection.
     with monkeypatch.context() as patch:
         patch.setattr(Path, "unlink", failing_unlink)
-        with pytest.raises(OSError, match="simulated unlink failure"):
+        with pytest.raises(OSError, match="simulated unlink failure") as excinfo:
             remove_attachment(note["id"], "decision.md", confirm=True)
 
     assert list_attachments(note["id"]) == []
     assert Path(info["path"]).exists()
     assert [r for r in search_notes("zebraquokka") if r["source_type"] == "attachment"] == []
+    assert "decision.md" not in overview.read_text(encoding="utf-8")
+    # The error tells the user where the file that could not be deleted is left.
+    assert info["path"] in str(excinfo.value)
+
+
+def test_remove_attachment_reports_a_text_sibling_that_could_not_be_deleted(project, note, tmp_path, monkeypatch):
+    f = tmp_path / "report.txt"
+    f.write_text("important content")
+    info = attach_file(note["id"], str(f), home_override=_HOME)
+    sibling = Path(info["text_path"])
+    assert sibling != Path(info["path"])
+
+    real_unlink = Path.unlink
+
+    def unlink_failing_for_sibling(self, missing_ok=False):
+        if self == sibling:
+            raise OSError("simulated sibling unlink failure")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", unlink_failing_for_sibling)
+        with pytest.raises(OSError, match="simulated sibling unlink failure") as excinfo:
+            remove_attachment(note["id"], "report.txt", confirm=True)
+
+    assert not Path(info["path"]).exists()
+    assert sibling.exists()
+    assert list_attachments(note["id"]) == []
+    assert str(sibling) in str(excinfo.value)
+
+
+def test_remove_attachment_drops_legacy_duplicate_entries_of_the_same_file(project, note, sample_file):
+    # Before #79, attaching the same file twice stored two entries with the same name and
+    # path. Removing one deletes the shared file, so no entry may be left pointing at it.
+    from tools.db import db_connection
+
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+    entry = {"name": info["name"], "path": info["path"], "size": info["size"]}
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps([entry, dict(entry)]), note["id"]),
+            )
+
+    remove_attachment(note["id"], info["name"], confirm=True)
+
+    assert not Path(info["path"]).exists()
+    assert list_attachments(note["id"]) == []
 
 
 def test_tool_remove_attachment_requires_confirm_in_its_schema():
@@ -537,6 +589,43 @@ def test_tool_remove_attachment_requires_confirm_in_its_schema():
     tool = next(t for t in mcp._tool_manager.list_tools() if t.name == "tool_remove_attachment")
     assert "confirm" in tool.parameters["required"]
     assert tool.parameters["properties"]["confirm"]["type"] == "boolean"
+
+
+def _call_remove_tool(arguments: dict) -> None:
+    import asyncio
+
+    from server import mcp
+
+    asyncio.run(mcp.call_tool("tool_remove_attachment", arguments))
+
+
+@pytest.mark.parametrize("value", ["yes", "true", "1", 1, "on", False])
+def test_tool_remove_attachment_refuses_anything_but_true_through_mcp(project, note, sample_file, value):
+    # The MCP layer validates arguments before the function runs; a lax bool would turn
+    # "yes", "true", "1", 1 or "on" into True and delete the file (project-hub#126).
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+    with pytest.raises(ToolError):
+        _call_remove_tool({"note_id": note["id"], "file_name": "report.pdf", "confirm": value})
+    assert Path(info["path"]).exists()
+    assert [a["name"] for a in list_attachments(note["id"])] == ["report.pdf"]
+
+
+def test_tool_remove_attachment_without_confirm_is_refused_through_mcp(project, note, sample_file):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+    with pytest.raises(ToolError):
+        _call_remove_tool({"note_id": note["id"], "file_name": "report.pdf"})
+    assert Path(info["path"]).exists()
+
+
+def test_tool_remove_attachment_with_confirm_true_removes_through_mcp(project, note, sample_file):
+    info = attach_file(note["id"], str(sample_file), home_override=_HOME)
+    _call_remove_tool({"note_id": note["id"], "file_name": "report.pdf", "confirm": True})
+    assert not Path(info["path"]).exists()
+    assert list_attachments(note["id"]) == []
 
 
 # --- get_note includes attachments ---

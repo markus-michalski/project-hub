@@ -502,7 +502,8 @@ def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
 
     The DB and the search index/overview are updated before the files are deleted: if
     the deletion fails, the result is an orphaned but recoverable file, never a DB entry
-    pointing at a document that no longer exists.
+    pointing at a document that no longer exists. A file that cannot be deleted raises
+    ``OSError`` naming the path(s) left on disk; the note no longer references them.
     """
     if confirm is not True:
         raise ValueError(
@@ -518,7 +519,9 @@ def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
     if match is None:
         raise ValueError(f"Attachment not found: {file_name}")
 
-    updated = [a for a in current if a is not match]
+    # Legacy notes (before #79) can hold several entries for the same stored file; once
+    # the file is deleted, every one of them would point at nothing, so drop them all.
+    updated = [a for a in current if a is not match and a.get("path") != match["path"]]
 
     with db_connection() as conn:
         with conn:
@@ -532,10 +535,19 @@ def remove_attachment(note_id: int, file_name: str, *, confirm: bool) -> None:
 
     file_path = Path(match["path"])
     sibling = _generated_sibling(match, file_path)
-    if file_path.exists():
-        file_path.unlink()
-    if sibling is not None and sibling.exists():
-        sibling.unlink()
+    leftovers: list[str] = []
+    for path in (file_path, sibling):
+        if path is None or not path.exists():
+            continue
+        try:
+            path.unlink()
+        except OSError as exc:
+            leftovers.append(f"{path} ({exc})")
+    if leftovers:
+        raise OSError(
+            f"Attachment '{file_name}' was removed from the note, but these files could not "
+            f"be deleted and remain on disk: {'; '.join(leftovers)}"
+        )
 
 
 def reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:
