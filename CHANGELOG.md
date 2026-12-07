@@ -26,7 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attachment; a missing original is reported, not raised; idempotent on re-run (#151)
 
 ### Changed
-- Nothing yet
+- `tool_search_notes` / the search skill now query the full-text index: matches in
+  extracted attachment text are found too, each hit carries its source (note or the
+  attachment's file name) and a snippet, and results are ranked by relevance (newest note
+  as the tie-breaker) instead of strictly newest first. A note can appear once per matching
+  source. Queries under three characters, or any query when the index is unavailable, keep
+  the previous title/content substring search, newest first. User input is quoted so special
+  characters never cause a search error. Existing result keys are unchanged (#152)
 
 ### Deprecated
 - Nothing yet

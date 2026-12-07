@@ -464,10 +464,20 @@ def tool_reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dic
 
 @mcp.tool()
 def tool_search_notes(query: str, project_id: int = 0) -> list[dict]:
-    """Search notes by title or content (case-insensitive).
+    """Search notes AND extracted attachment text (case-insensitive substring).
 
     project_id: limit to a specific project (0 = search all projects).
-    Returns matches ordered newest first, including project_name for cross-project results.
+
+    Each result has the note's fields plus project_name/project_slug and:
+    - source_type: "note" (the note's title/content matched) or "attachment" (an
+      attachment's extracted text matched);
+    - attachment_name: the matching attachment's file name for an attachment hit, else null;
+    - snippet: a short excerpt around the match.
+
+    A note can appear once per matching source, so the source is precise. Ordered by
+    relevance (best match first), newest note as the tie-breaker. Queries shorter than 3
+    characters, or any query when the full-text index is unavailable, fall back to a
+    title/content substring search (notes only), newest first — same keys either way.
     """
     return search_notes(query, project_id)
 
