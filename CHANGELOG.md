@@ -81,6 +81,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   …", the paths of files that could not be deleted) instead of only "Error executing tool
   <name>". Every tool turns an anticipated `ValueError` or `OSError` into a tool error with
   the same text; other exceptions stay hidden as before (#165)
+- Deleting a note no longer leaves its attachment files on disk with nothing pointing at
+  them. `tool_delete_note` refuses while the note still has attachments and names them;
+  remove them first with `tool_remove_attachment`, which asks for confirmation. Notes
+  without attachments are deleted as before (#164)
 
 ### Security
 - Nothing yet

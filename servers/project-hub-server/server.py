@@ -403,7 +403,13 @@ def tool_update_note(
 
 @_tool()
 def tool_delete_note(note_id: int) -> bool:
-    """Delete a note by ID."""
+    """Delete a note by ID. Returns false if the note does not exist.
+
+    Refuses with an error naming them while the note still has attachments: deleting it
+    would leave the files on disk with nothing pointing at them. Remove each attachment
+    first with tool_remove_attachment, which needs the user's confirmation, then delete
+    the note.
+    """
     return delete_note(note_id)
 
 

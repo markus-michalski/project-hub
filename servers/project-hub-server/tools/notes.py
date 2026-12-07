@@ -1,6 +1,7 @@
 """Notes CRUD operations."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -167,9 +168,26 @@ def update_note(
 
 
 def delete_note(note_id: int) -> bool:
+    """Delete a note, its index rows and its companion ``.md`` file.
+
+    Refuses with ``ValueError`` while the note still has attachments, naming them
+    (project-hub#164): deleting the row would leave the files on disk with nothing
+    pointing at them, and an attachment is often the only copy of a document. Remove
+    them first with ``remove_attachment``, which needs an explicit confirmation (#126).
+    Returns False if the note does not exist.
+    """
     note = get_note(note_id)
     if not note:
         return False
+
+    attachments = json.loads(note.get("attachments") or "[]")
+    if attachments:
+        names = ", ".join(f"'{a.get('name')}'" for a in attachments)
+        raise ValueError(
+            f"Note {note_id} still has {len(attachments)} attachment(s): {names}. Deleting it "
+            "would leave these files on disk with nothing pointing at them. Remove each one "
+            "first with tool_remove_attachment (it asks for confirmation), then delete the note."
+        )
 
     with db_connection() as conn:
         with conn:

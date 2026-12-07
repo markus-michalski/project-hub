@@ -390,3 +390,59 @@ def test_add_note_source_paths_all_fail_without_raising(project_with_docs):
 
     assert note["attachments_added"] == []
     assert len(note["attachment_failures"]) == 2
+
+
+# --- delete_note refuses while attachments remain (project-hub#164) ---
+
+
+def _note_with_attachments(project, tmp_path, *names):
+    sources = []
+    for name in names:
+        f = tmp_path / "src" / name
+        f.parent.mkdir(exist_ok=True)
+        f.write_text(f"content of {name}")
+        sources.append(str(f))
+    note = add_note(
+        project["id"], "With files", "body", source_paths=sources, home_override=_HOME
+    )
+    return note, [Path(a["path"]) for a in note["attachments_added"]]
+
+
+def test_delete_note_refuses_while_it_has_attachments(project_with_docs, tmp_path):
+    note, stored = _note_with_attachments(project_with_docs, tmp_path, "contract.txt", "mail.eml")
+
+    with pytest.raises(ValueError, match="contract.txt") as excinfo:
+        delete_note(note["id"])
+
+    assert "mail.eml" in str(excinfo.value)
+    assert "tool_remove_attachment" in str(excinfo.value)
+    assert get_note(note["id"]) is not None
+    assert len(list_attachments(note["id"])) == 2
+    assert all(p.exists() for p in stored)
+    assert Path(note["file_path"]).exists()
+
+
+def test_delete_note_works_once_its_attachments_are_removed(project_with_docs, tmp_path):
+    from tools.attachments import remove_attachment
+
+    note, stored = _note_with_attachments(project_with_docs, tmp_path, "contract.txt")
+    remove_attachment(note["id"], "contract.txt", confirm=True)
+
+    assert delete_note(note["id"]) is True
+    assert get_note(note["id"]) is None
+    assert not stored[0].exists()
+
+
+def test_tool_delete_note_refuses_while_it_has_attachments(project_with_docs, tmp_path):
+    import asyncio
+
+    from mcp.server.mcpserver.exceptions import ToolError
+    from server import mcp
+
+    note, stored = _note_with_attachments(project_with_docs, tmp_path, "contract.txt")
+
+    with pytest.raises(ToolError, match="contract.txt"):
+        asyncio.run(mcp.call_tool("tool_delete_note", {"note_id": note["id"]}))
+
+    assert get_note(note["id"]) is not None
+    assert stored[0].exists()
