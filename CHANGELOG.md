@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Nothing yet
+- record a reading status (extracted/failed/image/unsupported/empty), text path and
+  SHA-256 content hash per attachment, with a duplicate-of hint for repeated bytes (#149)
 
 ### Changed
 - Nothing yet

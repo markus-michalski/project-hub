@@ -374,7 +374,14 @@ def tool_attach_file(note_id: int, file_path: str) -> dict:
     """Copy a local file to the note's attachments folder and store the reference.
 
     file_path: absolute path to the source file (original is not moved/deleted).
-    Returns {"name": str, "path": str, "size": int}.
+    Returns {"name", "path", "size", "sha256", "text_status", "text_path"}.
+    - text_status: extracted | failed | image | unsupported | empty — whether readable
+      text could be obtained (image = skipped by design, Claude reads images natively).
+    - text_path: path to the readable text (the generated .md sibling, or the file itself
+      when it is already Markdown), else null.
+    - sha256: content hash of the stored bytes.
+    If the same bytes already exist elsewhere in the project, an extra "duplicate_of"
+    key points at the existing copy (a hint only — the file is still attached).
     Raises ValueError if note not found or path traversal detected.
     Prints a warning to stderr if file is larger than 10 MB.
     """
@@ -392,7 +399,10 @@ def tool_attach_files(note_id: int, file_paths: list[str]) -> dict:
     rest of the batch.
 
     file_paths: absolute paths to the source files (originals are not moved/deleted).
-    Returns {"attached": [{"name", "path", "size"}, ...], "failed": [{"path", "error"}, ...]}.
+    Returns {"attached": [...], "failed": [{"path", "error"}, ...]}. Each attached entry
+    is {"name", "path", "size", "sha256", "text_status", "text_path"} (same meaning as
+    tool_attach_file), plus a "duplicate_of" hint when its bytes already exist in the
+    project or earlier in this batch.
     Raises ValueError if the note itself is not found, or if its project has no
     docs_path configured — both note-level problems, unlike a per-file bad path.
     """
@@ -403,7 +413,9 @@ def tool_attach_files(note_id: int, file_paths: list[str]) -> dict:
 def tool_list_attachments(note_id: int) -> list[dict]:
     """List all attachments for a note.
 
-    Returns [{"name": str, "path": str, "size": int}, ...].
+    Returns [{"name", "path", "size", "sha256", "text_status", "text_path"}, ...].
+    Entries attached before project-hub#149 carry only name/path/size; treat a
+    missing text_status as "unknown" until the attachment is re-extracted (#151).
     """
     return list_attachments(note_id)
 

@@ -1,6 +1,7 @@
 """Tests for file attachment operations on notes."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -629,3 +630,223 @@ def test_attach_file_creates_markdown_sibling(project, note, tmp_path):
     sibling = copied_path.with_name("report.txt.md")
     assert sibling.exists()
     assert sibling.read_text().strip() == "important content"
+
+
+# --- reading status + content hash per attachment (project-hub#149) ---
+
+def test_attach_file_records_text_status_extracted(project, note, tmp_path):
+    f = tmp_path / "report.txt"
+    f.write_text("important content")
+
+    result = attach_file(note["id"], str(f), home_override=_HOME)
+
+    assert result["text_status"] == "extracted"
+    assert result["text_path"] is not None
+    assert result["text_path"].endswith("report.txt.md")
+    assert Path(result["text_path"]).exists()
+
+
+def test_attach_file_records_sha256(project, note, tmp_path):
+    f = tmp_path / "report.txt"
+    f.write_text("important content")
+    expected = hashlib.sha256(b"important content").hexdigest()
+
+    result = attach_file(note["id"], str(f), home_override=_HOME)
+
+    assert result["sha256"] == expected
+    # persisted too
+    stored = list_attachments(note["id"])[0]
+    assert stored["sha256"] == expected
+
+
+def test_attach_file_image_status(project, note, tmp_path):
+    img = tmp_path / "foto.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nnot a real png")
+
+    result = attach_file(note["id"], str(img), home_override=_HOME)
+
+    assert result["text_status"] == "image"
+    assert result["text_path"] is None
+
+
+def test_attach_file_markdown_file_status_is_extracted_self(project, note, tmp_path):
+    f = tmp_path / "readme.md"
+    f.write_text("# Schon Markdown")
+
+    result = attach_file(note["id"], str(f), home_override=_HOME)
+
+    # The file is already readable text — its own copy is the text, no sibling.
+    assert result["text_status"] == "extracted"
+    assert result["text_path"] == result["path"]
+    assert not Path(result["path"]).with_name("readme.md.md").exists()
+
+
+def test_convert_sibling_returns_empty_status(tmp_path, monkeypatch):
+    class _EmptyResult:
+        markdown = "   \n  "
+
+    monkeypatch.setattr(
+        attachments_module, "_markitdown",
+        type("M", (), {"convert": staticmethod(lambda _p: _EmptyResult())})(),
+    )
+    dest = tmp_path / "leer.pdf"
+    dest.write_text("irrelevant")
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "empty"
+    assert text_path is None
+
+
+def test_convert_sibling_returns_failed_on_conversion_error(tmp_path, monkeypatch):
+    def _boom(_path):
+        raise RuntimeError("simulated conversion failure")
+
+    monkeypatch.setattr(
+        attachments_module, "_markitdown",
+        type("M", (), {"convert": staticmethod(_boom)})(),
+    )
+    dest = tmp_path / "doc.pdf"
+    dest.write_text("not really a pdf")
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "failed"
+    assert text_path is None
+
+
+def test_convert_sibling_returns_unsupported_for_unsupported_format(tmp_path, monkeypatch):
+    # MarkItDown raises UnsupportedFormatException when no converter accepts the file;
+    # that must map to `unsupported`, distinct from a real conversion `failed`. Matched
+    # by class name, so a stand-in exception of that name is enough to prove the mapping.
+    class UnsupportedFormatException(Exception):
+        pass
+
+    def _unsupported(_path):
+        raise UnsupportedFormatException("no converter accepts .xyz")
+
+    monkeypatch.setattr(
+        attachments_module, "_markitdown",
+        type("M", (), {"convert": staticmethod(_unsupported)})(),
+    )
+    dest = tmp_path / "weird.xyz"
+    dest.write_text("mystery bytes")
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "unsupported"
+    assert text_path is None
+
+
+def test_convert_sibling_returns_extracted_with_sibling_path(tmp_path):
+    source = tmp_path / "notiz.txt"
+    source.write_text("Hallo Welt")
+    dest = tmp_path / "attachments" / "notiz.txt"
+    dest.parent.mkdir()
+    import shutil
+    shutil.copy2(source, dest)
+
+    status, text_path = _convert_to_markdown_sibling(dest)
+
+    assert status == "extracted"
+    assert text_path == str(dest.with_name("notiz.txt.md"))
+
+
+def test_attach_file_duplicate_bytes_under_other_name_returns_hint(project, note, tmp_path):
+    first = tmp_path / "invoice.pdf"
+    second = tmp_path / "copy-of-invoice.pdf"
+    first.write_bytes(b"identical bytes")
+    second.write_bytes(b"identical bytes")
+
+    r1 = attach_file(note["id"], str(first), home_override=_HOME)
+    r2 = attach_file(note["id"], str(second), home_override=_HOME)
+
+    assert "duplicate_of" not in r1
+    assert r2["duplicate_of"] == r1["path"]
+    # the hint must not be persisted into the stored attachment entries
+    for stored in list_attachments(note["id"]):
+        assert "duplicate_of" not in stored
+
+
+def test_attach_file_distinct_bytes_no_duplicate_hint(project, note, tmp_path):
+    a = tmp_path / "a.txt"
+    b = tmp_path / "b.txt"
+    a.write_text("alpha")
+    b.write_text("beta")
+
+    attach_file(note["id"], str(a), home_override=_HOME)
+    r2 = attach_file(note["id"], str(b), home_override=_HOME)
+
+    assert "duplicate_of" not in r2
+
+
+def test_old_entry_without_keys_survives_list_and_remove(project, note, tmp_path):
+    # Entries written before #149 only have name/path/size. list_attachments and
+    # remove_attachment must not blow up on the missing text_status/text_path/sha256.
+    from tools.db import db_connection
+    legacy_file = tmp_path / "legacy.txt"
+    legacy_file.write_text("old content")
+    legacy_entry = {"name": "legacy.txt", "path": str(legacy_file), "size": 11}
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps([legacy_entry]), note["id"]),
+            )
+
+    listed = list_attachments(note["id"])
+    assert listed == [legacy_entry]
+
+    remove_attachment(note["id"], "legacy.txt")  # must not raise
+    assert list_attachments(note["id"]) == []
+
+
+def test_attach_files_reports_status_per_file(project, note, tmp_path):
+    txt = tmp_path / "doc.txt"
+    txt.write_text("readable text")
+    png = tmp_path / "pic.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\nnope")
+
+    result = attach_files(note["id"], [str(txt), str(png)], home_override=_HOME)
+
+    assert result["failed"] == []
+    by_name = {a["name"]: a for a in result["attached"]}
+    assert by_name["doc.txt"]["text_status"] == "extracted"
+    assert by_name["pic.png"]["text_status"] == "image"
+    for a in result["attached"]:
+        assert "sha256" in a
+
+
+def test_attach_files_duplicate_within_batch_flags_second(project, note, tmp_path):
+    dir_a = tmp_path / "a"
+    dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    (dir_a / "x.txt").write_bytes(b"same payload")
+    (dir_b / "y.txt").write_bytes(b"same payload")
+
+    result = attach_files(
+        note["id"], [str(dir_a / "x.txt"), str(dir_b / "y.txt")], home_override=_HOME
+    )
+
+    assert result["failed"] == []
+    by_name = {a["name"]: a for a in result["attached"]}
+    assert "duplicate_of" not in by_name["x.txt"]
+    assert by_name["y.txt"]["duplicate_of"] == by_name["x.txt"]["path"]
+    # not persisted
+    for stored in list_attachments(note["id"]):
+        assert "duplicate_of" not in stored
+
+
+def test_attach_files_one_failing_file_does_not_abort_status_reporting(project, note, tmp_path):
+    good = tmp_path / "good.txt"
+    good.write_text("ok")
+
+    result = attach_files(
+        note["id"], [str(good), "/nonexistent/missing.txt"], home_override=_HOME
+    )
+
+    assert len(result["attached"]) == 1
+    assert result["attached"][0]["text_status"] == "extracted"
+    assert "sha256" in result["attached"][0]
+    assert len(result["failed"]) == 1
