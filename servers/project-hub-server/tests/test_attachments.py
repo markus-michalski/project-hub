@@ -965,19 +965,23 @@ def test_eml_iso_8859_1_charset_decodes(tmp_path):
     assert "Grüße aus München" in text
 
 
+# Deterministic corrupt input: no colon on the first line and no header/blank-line
+# structure, so the stdlib parser recognizes no header at all (unlike os.urandom,
+# which could by chance produce a parseable header line).
+_CORRUPT_EML = b"\x00\x01\x02 binary junk without header structure \xff\xfe\x03" * 10
+
+
 def test_eml_corrupt_raises_parse_error(tmp_path):
-    import os
     dest = tmp_path / "broken.eml"
-    dest.write_bytes(os.urandom(300))
+    dest.write_bytes(_CORRUPT_EML)
 
     with pytest.raises(EmlParseError):
         extract_eml_text(dest)
 
 
 def test_convert_eml_sibling_corrupt_yields_failed_no_sibling(tmp_path):
-    import os
     dest = tmp_path / "broken.eml"
-    dest.write_bytes(os.urandom(300))
+    dest.write_bytes(_CORRUPT_EML)
 
     status, text_path = _convert_to_markdown_sibling(dest)
 
@@ -1040,3 +1044,324 @@ def test_extract_bytes_via_markitdown_roundtrips_real_text(tmp_path):
 
     assert out is not None
     assert "hallo welt inhalt" in out
+
+
+# --- review round 1 follow-ups ---
+
+def _mail_with(**headers: str) -> EmailMessage:
+    msg = EmailMessage()
+    for key, value in headers.items():
+        msg[key] = value
+    return msg
+
+
+def test_eml_unknown_body_charset_degrades_instead_of_failing(tmp_path):
+    # A real-world label like "unknown-8bit" is no registered codec: get_content()
+    # raises LookupError. That must not turn the whole mail into `failed`.
+    raw = (
+        b"From: a@example.com\r\n"
+        b"Subject: Kaputter Zeichensatz\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: text/plain; charset=unknown-8bit\r\n\r\n"
+        b"Lesbarer Teil der Nachricht\r\n"
+    )
+    dest = tmp_path / "badcharset.eml"
+    dest.write_bytes(raw)
+
+    text = extract_eml_text(dest)
+
+    assert "**Subject:** Kaputter Zeichensatz" in text
+    assert "Lesbarer Teil der Nachricht" in text
+
+
+def test_eml_unknown_charset_attachment_does_not_drop_other_sections(tmp_path):
+    # Hand-written MIME with a fixed boundary: EmailMessage refuses to build a part
+    # with an unregistered charset, so the broken text part is spelled out directly.
+    raw = (
+        b"From: a@example.com\r\n"
+        b"Subject: Zwei Anhaenge\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+        b"--B\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        b"Hauptteil\r\n"
+        b"--B\r\n"
+        b'Content-Type: application/pdf\r\n'
+        b'Content-Disposition: attachment; filename="gut.pdf"\r\n'
+        b"Content-Transfer-Encoding: base64\r\n\r\n"
+        b"JVBERiBmYWtl\r\n"
+        b"--B\r\n"
+        b"Content-Type: text/plain; charset=unknown-8bit\r\n"
+        b'Content-Disposition: attachment; filename="kaputt.txt"\r\n\r\n'
+        b"Text mit unbekanntem Zeichensatz\r\n"
+        b"--B--\r\n"
+    )
+    dest = tmp_path / "mixed.eml"
+    dest.write_bytes(raw)
+
+    text = extract_eml_text(dest, convert_attachment=lambda payload, name: "PDF-INHALT")
+
+    assert "Hauptteil" in text
+    assert "## Anhang: gut.pdf (application/pdf)" in text
+    assert "PDF-INHALT" in text
+    assert "Text mit unbekanntem Zeichensatz" in text
+
+
+def test_eml_nonstandard_headers_with_body_is_extracted(tmp_path):
+    raw = b"X-Custom: 1\r\nX-Other: 2\r\n\r\nLesbarer Inhalt ohne Standardkopf.\r\n"
+    dest = tmp_path / "fragment.eml"
+    dest.write_bytes(raw)
+
+    text = extract_eml_text(dest)
+
+    assert "Lesbarer Inhalt ohne Standardkopf." in text
+
+
+def test_eml_body_is_capped_with_marker(tmp_path):
+    from tools import eml_extract as eml_module
+
+    msg = _mail_with(From="a@example.com", Subject="Lang")
+    msg.set_content("A" * (eml_module._BODY_TEXT_CAP + 5_000))
+    dest = tmp_path / "long.eml"
+    dest.write_bytes(msg.as_bytes())
+
+    text = extract_eml_text(dest)
+
+    assert eml_module._TRUNCATION_MARKER in text
+    assert "A" * (eml_module._BODY_TEXT_CAP + 1) not in text
+
+
+def test_eml_attachment_section_is_capped_with_marker(tmp_path):
+    from tools import eml_extract as eml_module
+
+    msg = _mail_with(From="a@example.com", Subject="Großer Anhang")
+    msg.set_content("kurz")
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="gross.pdf")
+    dest = tmp_path / "bigatt.eml"
+    dest.write_bytes(msg.as_bytes())
+    long_text = "B" * (eml_module._ATTACHMENT_TEXT_CAP + 500)
+
+    text = extract_eml_text(dest, convert_attachment=lambda payload, name: long_text)
+
+    assert eml_module._TRUNCATION_MARKER in text
+    assert "B" * eml_module._ATTACHMENT_TEXT_CAP in text
+    assert "B" * (eml_module._ATTACHMENT_TEXT_CAP + 1) not in text
+
+
+def test_eml_number_of_attachment_sections_is_capped(tmp_path):
+    from tools import eml_extract as eml_module
+
+    msg = _mail_with(From="a@example.com", Subject="Viele Anhänge")
+    msg.set_content("kurz")
+    total = eml_module._MAX_ATTACHMENT_SECTIONS + 3
+    for i in range(total):
+        msg.add_attachment(f"Inhalt {i}", filename=f"teil-{i}.txt")
+    dest = tmp_path / "many.eml"
+    dest.write_bytes(msg.as_bytes())
+
+    text = extract_eml_text(dest)
+
+    assert text.count("## Anhang:") == eml_module._MAX_ATTACHMENT_SECTIONS
+    assert "3 weitere Anhänge ausgelassen" in text
+
+
+def test_eml_attachment_without_filename_gets_fallback_label(tmp_path):
+    msg = _mail_with(From="a@example.com", Subject="Ohne Namen")
+    msg.set_content("kurz")
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf")
+    dest = tmp_path / "noname.eml"
+    dest.write_bytes(msg.as_bytes())
+
+    text = extract_eml_text(dest, convert_attachment=lambda payload, name: "INHALT")
+
+    assert "## Anhang: (unbenannt) (application/pdf)" in text
+
+
+def test_eml_unreadable_inner_attachment_emits_no_section(tmp_path):
+    msg = _mail_with(From="a@example.com", Subject="Unlesbar")
+    msg.set_content("kurz")
+    msg.add_attachment(b"\x00\x01", maintype="application", subtype="octet-stream", filename="blob.bin")
+    dest = tmp_path / "unreadable.eml"
+    dest.write_bytes(msg.as_bytes())
+
+    text = extract_eml_text(dest, convert_attachment=lambda payload, name: None)
+
+    assert "## Anhang" not in text
+    assert "kurz" in text
+
+
+def test_eml_multipart_related_html_with_inline_image(tmp_path):
+    msg = _mail_with(From="a@example.com", Subject="Related")
+    msg.set_content("<html><body><p>Text neben dem Bild</p></body></html>", subtype="html")
+    msg.add_related(b"\x89PNG\r\n\x1a\nLOGO", maintype="image", subtype="png", cid="<logo@x>")
+    dest = tmp_path / "related.eml"
+    dest.write_bytes(msg.as_bytes())
+
+    text = extract_eml_text(dest)
+
+    assert "Text neben dem Bild" in text
+    assert "## Anhang" not in text
+
+
+def test_eml_html_body_with_latin1_charset(tmp_path):
+    raw = (
+        b"From: a@example.com\r\n"
+        b"Subject: HTML Latin1\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: text/html; charset=ISO-8859-1\r\n"
+        b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+        + "<html><body><p>Grüße aus Köln</p></body></html>".encode("iso-8859-1")
+        + b"\r\n"
+    )
+    dest = tmp_path / "html-latin1.eml"
+    dest.write_bytes(raw)
+
+    text = extract_eml_text(dest)
+
+    assert "Grüße aus Köln" in text
+    assert "<p>" not in text
+
+
+def test_eml_forwarded_message_is_rendered(tmp_path):
+    inner = _mail_with(From="inner@example.com", Subject="Ursprüngliche Entscheidung")
+    inner.set_content("Wir nehmen Option B.")
+    outer = _mail_with(From="outer@example.com", Subject="Fwd")
+    outer.set_content("Siehe unten.")
+    outer.add_attachment(inner)
+    dest = tmp_path / "fwd.eml"
+    dest.write_bytes(outer.as_bytes())
+
+    text = extract_eml_text(dest)
+
+    assert "Siehe unten." in text
+    assert "Ursprüngliche Entscheidung" in text
+    assert "Wir nehmen Option B." in text
+
+
+def test_attach_file_duplicate_across_notes_in_same_project(project, tmp_path):
+    note_a = add_note(project["id"], "Note A", "a")
+    note_b = add_note(project["id"], "Note B", "b")
+    first = tmp_path / "vertrag.pdf"
+    second = tmp_path / "vertrag-kopie.pdf"
+    first.write_bytes(b"same contract bytes")
+    second.write_bytes(b"same contract bytes")
+
+    r1 = attach_file(note_a["id"], str(first), home_override=_HOME)
+    r2 = attach_file(note_b["id"], str(second), home_override=_HOME)
+
+    assert r2["duplicate_of"] == r1["path"]
+    assert "duplicate_of" not in list_attachments(note_b["id"])[0]
+
+
+def test_attach_files_duplicate_of_attachment_in_other_note(project, tmp_path):
+    note_a = add_note(project["id"], "Note A", "a")
+    note_b = add_note(project["id"], "Note B", "b")
+    first = tmp_path / "x.txt"
+    second = tmp_path / "y.txt"
+    first.write_bytes(b"identical payload")
+    second.write_bytes(b"identical payload")
+
+    r1 = attach_file(note_a["id"], str(first), home_override=_HOME)
+    result = attach_files(note_b["id"], [str(second)], home_override=_HOME)
+
+    assert result["attached"][0]["duplicate_of"] == r1["path"]
+    assert "duplicate_of" not in list_attachments(note_b["id"])[0]
+
+
+def test_attach_file_no_duplicate_hint_across_projects(tmp_path, monkeypatch):
+    monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
+    p1 = create_project("Projekt Eins")
+    p2 = create_project("Projekt Zwei")
+    n1 = add_note(p1["id"], "N1", "x")
+    n2 = add_note(p2["id"], "N2", "y")
+    f1 = tmp_path / "eins.txt"
+    f2 = tmp_path / "zwei.txt"
+    f1.write_bytes(b"shared bytes")
+    f2.write_bytes(b"shared bytes")
+
+    attach_file(n1["id"], str(f1), home_override=_HOME)
+    r2 = attach_file(n2["id"], str(f2), home_override=_HOME)
+
+    assert "duplicate_of" not in r2
+
+
+def test_attach_file_empty_markdown_reports_empty(project, note, tmp_path):
+    f = tmp_path / "leer.md"
+    f.write_text("   \n\n  ")
+
+    result = attach_file(note["id"], str(f), home_override=_HOME)
+
+    assert result["text_status"] == "empty"
+    assert result["text_path"] is None
+
+
+def test_remove_attachment_does_not_delete_other_attachment_via_sibling_name(project, note, tmp_path):
+    # "notes.md" is a real attachment; "notes" is attached afterwards and its
+    # sibling write is refused (collision). Removing "notes" must not delete
+    # the unrelated real "notes.md" attachment.
+    md_source = tmp_path / "notes.md"
+    md_source.write_text("echte Markdown-Datei")
+    plain_source = tmp_path / "notes"
+    plain_source.write_text("anderer Inhalt")
+
+    md_info = attach_file(note["id"], str(md_source), home_override=_HOME)
+    plain_info = attach_file(note["id"], str(plain_source), home_override=_HOME)
+    assert plain_info["text_status"] == "failed"
+
+    remove_attachment(note["id"], "notes")
+
+    assert Path(md_info["path"]).exists()
+    assert Path(md_info["path"]).read_text() == "echte Markdown-Datei"
+
+
+def test_remove_attachment_legacy_entry_still_deletes_conventional_sibling(project, note, tmp_path):
+    from tools.db import db_connection
+
+    attach_dir = tmp_path / "legacy-dir"
+    attach_dir.mkdir()
+    legacy_file = attach_dir / "alt.pdf"
+    legacy_file.write_text("x")
+    legacy_sibling = attach_dir / "alt.pdf.md"
+    legacy_sibling.write_text("alter Auszug")
+    entry = {"name": "alt.pdf", "path": str(legacy_file), "size": 1}
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?",
+                (json.dumps([entry]), note["id"]),
+            )
+
+    remove_attachment(note["id"], "alt.pdf")
+
+    assert not legacy_sibling.exists()
+
+
+def test_extract_bytes_via_markitdown_removes_temp_file_when_write_fails(tmp_path, monkeypatch):
+    created: list[Path] = []
+
+    class _FailingTemp:
+        def __init__(self, *args, **kwargs):
+            path = tmp_path / "inner-tmp.pdf"
+            path.write_bytes(b"")
+            created.append(path)
+            self.name = str(path)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, _data):
+            raise OSError("simulated ENOSPC")
+
+    monkeypatch.setattr(attachments_module.tempfile, "NamedTemporaryFile", _FailingTemp)
+    monkeypatch.setattr(
+        attachments_module, "_markitdown",
+        type("M", (), {"convert": staticmethod(lambda _p: None)})(),
+    )
+
+    out = attachments_module._extract_bytes_via_markitdown(b"payload", "datei.pdf")
+
+    assert out is None
+    assert created and not created[0].exists()

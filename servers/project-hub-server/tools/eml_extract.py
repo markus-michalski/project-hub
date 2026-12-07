@@ -17,14 +17,18 @@ than falling back to the raw dump (a wrong-looking-fine sibling is worse than no
 from __future__ import annotations
 
 import email
-from email.message import EmailMessage
+from email.message import EmailMessage, MIMEPart
 from email.policy import default as _default_policy
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Optional
 
-# Per-attachment extracted-text cap (characters), with a visible truncation marker.
+# Size caps (characters) keep a single mail from flooding the context: the decoded
+# body, each extracted attachment section, and the number of sections. Each cut is
+# made visible with a truncation marker.
+_BODY_TEXT_CAP = 50_000
 _ATTACHMENT_TEXT_CAP = 20_000
+_MAX_ATTACHMENT_SECTIONS = 20
 _TRUNCATION_MARKER = "\n\n[... gekürzt / truncated ...]"
 
 _HEADER_FIELDS = ("From", "To", "Cc", "Date", "Subject")
@@ -83,11 +87,34 @@ def _html_to_text(html: str) -> str:
     return parser.get_text()
 
 
+def _cap(text: str, limit: int) -> str:
+    if len(text) > limit:
+        return text[:limit] + _TRUNCATION_MARKER
+    return text
+
+
+def _part_content(part: MIMEPart) -> object:
+    """`part.get_content()`, degrading instead of raising on a bad charset.
+
+    A declared charset that is no registered codec (e.g. the real-world label
+    "unknown-8bit", or a typo) makes get_content() raise LookupError. One such part
+    must not cost the whole mail its header block and the other sections, so the
+    raw transfer-decoded bytes are decoded as UTF-8 with replacement characters.
+    """
+    try:
+        return part.get_content()
+    except (LookupError, UnicodeError):
+        raw = part.get_payload(decode=True)
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw).decode("utf-8", errors="replace")
+        return None
+
+
 def _body_text(msg: EmailMessage) -> str:
     body = msg.get_body(preferencelist=("plain", "html"))
     if body is None:
         return ""
-    content = body.get_content()
+    content = _part_content(body)
     if not isinstance(content, str):
         return ""
     if body.get_content_type() == "text/html":
@@ -95,26 +122,44 @@ def _body_text(msg: EmailMessage) -> str:
     return content.strip()
 
 
+def _header_lines(msg: EmailMessage) -> list[str]:
+    return [f"- **{field}:** {msg[field]}" for field in _HEADER_FIELDS if msg[field]]
+
+
+def _render_forwarded(inner: EmailMessage) -> str:
+    """Header block and body of a forwarded mail (a message/rfc822 attachment)."""
+    lines = _header_lines(inner)
+    body = _body_text(inner)
+    return "\n".join(lines + ([""] if lines and body else []) + ([body] if body else [])).strip()
+
+
 def _attachment_sections(msg: EmailMessage, convert_attachment: Optional[ConvertBytes]) -> list[str]:
     sections: list[str] = []
+    skipped = 0
     for att in msg.iter_attachments():
         if att.get_content_maintype() == "image":
             # Inline logos / image attachments: skipped like the outer image policy
             # (Claude reads images natively; no real OCR here — see #147).
             continue
         filename = att.get_filename() or "(unbenannt)"
-        payload = att.get_content()
-        if isinstance(payload, str):
-            text: Optional[str] = payload.strip()
+        payload = _part_content(att)
+        if isinstance(payload, EmailMessage):
+            text: Optional[str] = _render_forwarded(payload)
+        elif isinstance(payload, str):
+            text = payload.strip()
         elif isinstance(payload, (bytes, bytearray)) and convert_attachment is not None:
             text = convert_attachment(bytes(payload), filename)
         else:
             text = None
         if not text:
             continue
-        if len(text) > _ATTACHMENT_TEXT_CAP:
-            text = text[:_ATTACHMENT_TEXT_CAP] + _TRUNCATION_MARKER
+        if len(sections) >= _MAX_ATTACHMENT_SECTIONS:
+            skipped += 1
+            continue
+        text = _cap(text, _ATTACHMENT_TEXT_CAP)
         sections.append(f"## Anhang: {filename} ({att.get_content_type()})\n\n{text}")
+    if skipped:
+        sections.append(f"[... {skipped} weitere Anhänge ausgelassen / attachments omitted ...]")
     return sections
 
 
@@ -124,24 +169,27 @@ def extract_eml_text(path: Path, convert_attachment: Optional[ConvertBytes] = No
     `convert_attachment` extracts text from an inner attachment's bytes (e.g. via
     MarkItDown); when None, only text/* inner attachments contribute a section.
 
-    Raises `EmlParseError` if the file has neither any of the standard headers
-    (From/To/Cc/Date/Subject) nor an extractable attachment — i.e. it does not look
-    like a real mail (corrupt input), so the caller can record `failed` instead of
-    emitting garbage.
+    Raises `EmlParseError` when the input does not look like a mail at all, so the
+    caller can record `failed` instead of emitting garbage: no extractable attachment
+    and either no header of any kind (corrupt bytes parse as one headerless body) or
+    neither a standard header (From/To/Cc/Date/Subject) nor a readable body. A
+    fragment with only non-standard headers but a readable body is accepted.
     """
     with path.open("rb") as fh:
         msg = email.message_from_binary_file(fh, policy=_default_policy)
 
-    header_lines = [f"- **{field}:** {msg[field]}" for field in _HEADER_FIELDS if msg[field]]
+    header_lines = _header_lines(msg)
     body = _body_text(msg)
     sections = _attachment_sections(msg, convert_attachment)
 
-    if not header_lines and not sections:
-        raise EmlParseError(f"{path.name}: no recognizable mail headers or attachments")
+    has_any_header = bool(msg.keys())
+    looks_like_mail = bool(sections) or (has_any_header and bool(header_lines or body))
+    if not looks_like_mail:
+        raise EmlParseError(f"{path.name}: no recognizable mail headers, body or attachments")
 
     out: list[str] = ["# E-Mail", "", "## Kopf"]
     out.extend(header_lines or ["- (keine Kopfzeilen)"])
-    out.extend(["", "## Nachricht", body or "(kein Textinhalt)"])
+    out.extend(["", "## Nachricht", _cap(body, _BODY_TEXT_CAP) if body else "(kein Textinhalt)"])
     for section in sections:
         out.extend(["", section])
     return "\n".join(out).strip() + "\n"

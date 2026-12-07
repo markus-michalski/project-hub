@@ -111,7 +111,12 @@ def _convert_to_markdown_sibling(dest: Path) -> tuple[str, Optional[str]]:
     if suffix in _ALREADY_TEXT_EXTENSIONS:
         # Already readable text — the copied file itself is the text, nothing to
         # extract and no sibling to write (which would also be a pointless `.md.md`).
-        return "extracted", str(dest)
+        # A whitespace-only file reports `empty`, like any other format without text.
+        try:
+            has_text = bool(dest.read_bytes().strip())
+        except OSError:
+            return "failed", None
+        return ("extracted", str(dest)) if has_text else ("empty", None)
     if suffix == ".eml":
         # MarkItDown turns .eml into a raw MIME dump; use the stdlib parser instead
         # (project-hub#148). A parse failure yields `failed`, never a raw-dump sibling.
@@ -160,8 +165,10 @@ def _extract_bytes_via_markitdown(payload: bytes, filename: str) -> Optional[str
     tmp_path: Optional[Path] = None
     try:
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(payload)
+            # Record the path before writing: with delete=False the file already
+            # exists, so a failing write must still be cleaned up in `finally`.
             tmp_path = Path(tmp.name)
+            tmp.write(payload)
         result = markitdown.convert(str(tmp_path))
         return result.markdown.strip() or None
     except Exception as exc:
@@ -273,6 +280,10 @@ def _project_attachment_hashes(project_id: int) -> dict[str, str]:
     all notes of the project. Entries written before #149 carry no `sha256` and are
     simply skipped (they match nothing). Used to flag a newly attached file whose
     bytes already exist in the project with a `duplicate_of` hint.
+
+    Cost: one scan of every note's JSON per attach call (once per batch for
+    attach_files). Fine at current project sizes; if attach latency ever matters for
+    large projects, this is the place for an index on the hash.
     """
     hashes: dict[str, str] = {}
     with db_connection() as conn:
@@ -367,7 +378,10 @@ def attach_files(
     that create a note and attach in the same step (see add_note()'s source_paths)
     must catch this — the note row may already be committed by the time it's raised.
 
-    Returns {"attached": [{"name", "path", "size"}, ...], "failed": [{"path", "error"}, ...]}.
+    Returns {"attached": [...], "failed": [{"path", "error"}, ...]}. Each attached entry
+    is {"name", "path", "size", "sha256", "text_status", "text_path"}, plus a transient
+    "duplicate_of" hint (never persisted) when its bytes already exist in the project
+    or earlier in this batch.
     """
     note = get_note(note_id)
     if note is None:
@@ -438,6 +452,23 @@ def list_attachments(note_id: int) -> list[dict]:
     return json.loads(note["attachments"])
 
 
+def _generated_sibling(entry: dict, file_path: Path) -> Optional[Path]:
+    """The text sibling that was generated for `entry`, if any, to delete with it.
+
+    Entries since #149 record it: only an `extracted` entry whose `text_path` is a
+    separate file has one. A `failed` entry has none, which matters when its sibling
+    path was refused because a different attachment already sits there (e.g. a real
+    `notes.md` next to `notes`) — guessing by name would delete that attachment.
+    Legacy entries without `text_status` fall back to the `<name>.md` convention.
+    """
+    if "text_status" not in entry:
+        return file_path.with_name(file_path.name + ".md")
+    text_path = entry.get("text_path")
+    if entry.get("text_status") == "extracted" and text_path and text_path != entry["path"]:
+        return Path(text_path)
+    return None
+
+
 def remove_attachment(note_id: int, file_name: str) -> None:
     """Remove an attachment by file name. Deletes the file (and its markdown
     sibling, if one was generated) and updates the DB.
@@ -455,8 +486,8 @@ def remove_attachment(note_id: int, file_name: str) -> None:
     if file_path.exists():
         file_path.unlink()
 
-    sibling = file_path.with_name(file_path.name + ".md")
-    if sibling.exists():
+    sibling = _generated_sibling(match, file_path)
+    if sibling is not None and sibling.exists():
         sibling.unlink()
 
     updated = [a for a in current if a["name"] != file_name]
