@@ -30,6 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original or a `<name>.md` slot that is a real attachment or holds a file the plugin did
   not generate; a missing original is reported, not raised; a re-run changes no stored
   data (#151)
+- generated per-project overview file (`_overview.md` in the project's docs folder,
+  marked "do not edit") listing every note and attachment with date, type, owner note,
+  path and reading status; files whose text could not be read (image, failed, unsupported,
+  unknown) are grouped in a "Nicht lesbar" section up top with counts, duplicate files
+  (same SHA-256) are marked, and the file is free of timestamps so the same project state
+  always renders identical bytes. Regenerated automatically after every note/attachment
+  change and on demand via `tool_generate_overview`; a project without a docs folder is a
+  clear no-op, never a crash (#153)
 
 ### Changed
 - `tool_search_notes` / the search skill now query the full-text index: matches in

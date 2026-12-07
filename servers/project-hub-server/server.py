@@ -23,6 +23,7 @@ from tools.knowledge import (
     sync_knowledge_templates,
 )
 from tools.notes import add_note, delete_note, get_note, list_notes, update_note
+from tools.overview import generate_overview
 from tools.project_links import link_project, unlink_project
 from tools.project_types import (
     create_project_from_template,
@@ -653,6 +654,29 @@ def tool_generate_report(
     Open the returned path in a browser; use Print → Save as PDF for PDF export.
     """
     return generate_report(project_id, report_type, output_path, offline)
+
+
+# ---------------------------------------------------------------------------
+# Overview  (generated per-project coverage file, project-hub#153)
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+def tool_generate_overview(project_id: int) -> dict:
+    """Regenerate the project's Markdown overview file on demand.
+
+    The overview is a single generated file (``_overview.md``) in the project's docs folder,
+    marked "do not edit". It lists every note and attachment with date, type, owner note,
+    path and reading status, marks duplicate files, and puts files whose text could not be
+    read (image, failed, unsupported, unknown) in a "Nicht lesbar" section up top. It is
+    normally kept current automatically on every note/attachment change — call this only to
+    rebuild it explicitly (e.g. after a bulk re-extraction).
+
+    project_id: numeric project ID (use tool_get_project to find it).
+    Returns {"written": True, "path": str, "notes": N, "attachments": M} on success,
+    {"written": False, "reason": ...} when the project has no docs_path, or {"error": ...}
+    when the project does not exist.
+    """
+    return generate_overview(project_id)
 
 
 # ---------------------------------------------------------------------------
