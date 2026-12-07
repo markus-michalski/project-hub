@@ -1,0 +1,20 @@
+[
+  {
+    "question": "Which brand colour was decided?",
+    "query": "brand colour",
+    "expected_source": "design-decision.eml",
+    "expected_phrase": "violet"
+  },
+  {
+    "question": "What is the approved budget?",
+    "query": "Budget approved",
+    "expected_source": "Budget approval",
+    "expected_phrase": "20k"
+  },
+  {
+    "question": "Is the sitemap feature in scope?",
+    "query": "out of scope",
+    "expected_source": "scope.md",
+    "expected_phrase": "out of scope"
+  }
+]

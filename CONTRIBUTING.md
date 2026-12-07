@@ -107,6 +107,10 @@ Windows (PowerShell):
 
 All checks must pass before opening a PR.
 
+The retrieval acceptance harness in `tests/acceptance/` measures search hit rate against
+the pre-epic baseline. Its unit tests run with `pytest`; the before/after comparison is a
+separate command. See [`tests/acceptance/README.md`](tests/acceptance/README.md).
+
 ### 6. Commit Convention
 
 This project uses **[Conventional Commits](https://www.conventionalcommits.org/)**:

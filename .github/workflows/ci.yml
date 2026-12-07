@@ -55,3 +55,37 @@ jobs:
 
       - name: Run unit tests
         run: pytest servers/project-hub-server/tests/ -v
+
+  acceptance:
+    name: Retrieval acceptance (fixture + baseline)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          # Full history + tags so the baseline tag can be checked out below.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint the acceptance harness (ruff)
+        run: ruff check tests/acceptance/
+
+      - name: Type check the acceptance harness (mypy)
+        env:
+          MYPYPATH: servers/project-hub-server
+        run: mypy tests/acceptance/
+
+      - name: Unit tests for the acceptance harness
+        run: pytest tests/acceptance/ -v
+
+      - name: Check out the baseline tag into a separate worktree
+        run: git worktree add ../baseline v2.7.1
+
+      - name: Run the retrieval acceptance harness on the fixture
+        run: python tests/acceptance/run_acceptance.py --fixture --baseline-path ../baseline
