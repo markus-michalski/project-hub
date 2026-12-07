@@ -138,7 +138,7 @@ def test_remove_attachment_removes_its_row_only(project, tmp_path):
     _attach_markdown(note["id"], tmp_path, "att.md", "attachment-only-term here")
     assert _note_ids(search_index_rows("attachment-only-term")) == {note["id"]}
 
-    remove_attachment(note["id"], "att.md")
+    remove_attachment(note["id"], "att.md", confirm=True)
 
     # Attachment text gone from the index...
     assert search_index_rows("attachment-only-term") == []
@@ -318,7 +318,7 @@ def test_index_table_unusable_here_falls_back_everywhere(project, tmp_path, monk
     update_note(note["id"], content="still-writable-term")
     other = add_note(project["id"], "Another", "x")
     _attach_markdown(other["id"], tmp_path, "f.md", "attachment text")
-    remove_attachment(other["id"], "f.md")
+    remove_attachment(other["id"], "f.md", confirm=True)
     delete_note(other["id"])
     assert len(search_notes("still-writable-term")) == 1
 
@@ -348,7 +348,7 @@ def test_sync_hooks_no_op_without_index(project, tmp_path):
     # None of these may raise while the index is absent.
     update_note(note["id"], content="changed")
     _attach_markdown(note["id"], tmp_path, "n.md", "text")
-    remove_attachment(note["id"], "n.md")
+    remove_attachment(note["id"], "n.md", confirm=True)
     delete_note(note["id"])
     assert index_available() is False
 

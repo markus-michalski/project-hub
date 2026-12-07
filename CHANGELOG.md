@@ -61,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot be read, keep the previous title/content substring search, newest first. User input
   is trimmed and quoted, so special characters never cause a search error. Existing result
   keys are unchanged; the meeting-prep skill shows each note once (#152)
+- `tool_remove_attachment` now requires `confirm=True` (no default, a real boolean: `"yes"`
+  or `1` are rejected) and refuses anything else before touching the note, because removing
+  an attachment deletes the file and its extracted text for good and the attachment is often
+  the only copy. The edit-note skill asks a yes/no question naming the attachment, in its
+  own message, before passing it. The database, search index and overview are updated before
+  the files are deleted, so a failed deletion leaves a recoverable file instead of a
+  reference to a deleted one, and the error names every path left on disk. Callers of the
+  MCP tool must pass `confirm=True` (#126)
 
 ### Deprecated
 - Nothing yet

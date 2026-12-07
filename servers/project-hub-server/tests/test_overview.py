@@ -300,7 +300,7 @@ def test_attach_and_remove_regenerate_overview(project, tmp_path):
     text = _overview_path(project).read_text(encoding="utf-8")
     assert "pic.png" in text
 
-    remove_attachment(note["id"], "pic.png")
+    remove_attachment(note["id"], "pic.png", confirm=True)
     text = _overview_path(project).read_text(encoding="utf-8")
     assert "pic.png" not in text
 
