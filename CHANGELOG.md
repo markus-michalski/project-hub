@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A locked database during a query no longer fails with `RuntimeError: generator didn't stop after throw()`; the tool error now says "database is locked". The retry (up to five attempts) applies only while the database is opened, and a connection that fails during setup is closed before the next attempt (#169)
-- A custom project type that uses the name of a built-in type can now be deleted; the built-in becomes active again, the result reports `restored_builtin: true` and `/project-hub:configure` says so. Type names must be the type's slug (#170)
+- A custom project type that uses the name of a built-in type can now be deleted; the built-in becomes active again, the result reports `restored_builtin: true` and `/project-hub:configure` says so. Reading, deleting and fetching the template of a project type accept only the type's slug; a custom type folder whose name is not a slug must be renamed to one (#170)
 
 ### Security
 - Nothing yet

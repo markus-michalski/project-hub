@@ -218,11 +218,15 @@ def get_project_template(project_type: str) -> dict:
     """Return the template markdown for a project type.
 
     Checks user-defined types first, then built-ins.
-    Falls back to the generic template when no specific template exists.
+    Falls back to the generic template when no specific template exists. A name that is not
+    a type slug gets the generic template unchanged.
     """
     for root in [_get_user_types_root(), _BUILTIN_TYPES_ROOT]:
-        template_file = root / project_type / "template.md"
-        if template_file.exists():
+        type_dir = _type_dir(root, project_type)
+        if type_dir is None:
+            continue
+        template_file = type_dir / "template.md"
+        if template_file.is_file():
             return {
                 "project_type": project_type,
                 "template_content": template_file.read_text(encoding="utf-8"),
@@ -231,7 +235,10 @@ def get_project_template(project_type: str) -> dict:
     generic_template = _BUILTIN_TYPES_ROOT / "generic" / "template.md"
     if generic_template.exists():
         content = generic_template.read_text(encoding="utf-8")
-        content = re.sub(r"(?m)^project_type:\s*generic\s*$", f"project_type: {project_type}", content, count=1)
+        if _type_dir(_BUILTIN_TYPES_ROOT, project_type) is not None:
+            content = re.sub(
+                r"(?m)^project_type:\s*generic\s*$", f"project_type: {project_type}", content, count=1
+            )
         return {
             "project_type": "generic",
             "template_content": content,

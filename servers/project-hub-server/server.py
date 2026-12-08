@@ -655,9 +655,10 @@ def tool_list_project_types() -> list[dict]:
 def tool_get_project_type(type_name: str) -> dict | None:
     """Get project type details by name.
 
+    type_name: the type's slug as listed by tool_list_project_types (e.g. "hr-onboarding").
     Checks user-defined types in ~/.project-hub/project-types/ first,
     then falls back to built-in types shipped with the plugin.
-    Returns readme content plus metadata, or None if not found.
+    Returns readme content plus metadata, or None if not found or not a slug.
     """
     return get_project_type(type_name)
 
@@ -701,7 +702,9 @@ def tool_get_project_template(project_type: str = "generic") -> dict:
     Users can copy it, fill it in outside the chat, then import it via
     tool_create_project_from_template.
 
-    Falls back to the generic template when no type-specific template exists.
+    project_type: the type's slug as listed by tool_list_project_types (e.g. "hr-onboarding").
+    Falls back to the generic template when no type-specific template exists or the name
+    is not a slug.
     Returns {"project_type": ..., "template_content": ..., "fallback"?: true}.
     """
     return get_project_template(project_type)

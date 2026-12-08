@@ -8,6 +8,7 @@ from tools.project_types import (
     create_project_from_template,
     create_project_type,
     delete_project_type,
+    get_project_template,
     get_project_type,
     list_project_types,
 )
@@ -299,6 +300,79 @@ def test_get_returns_none_for_absolute_path(type_dirs, tmp_path):
     (target / "README.md").write_text("---\nname: elsewhere\n---\n", encoding="utf-8")
 
     assert get_project_type(str(target)) is None
+
+
+def test_folder_whose_name_is_not_a_slug_is_neither_read_nor_deleted(type_dirs):
+    _, user = type_dirs
+    folder = _make_type(user, "My_Type", "My Type")
+
+    assert get_project_type("My_Type") is None
+    assert "error" in delete_project_type("My_Type")
+    assert folder.is_dir()
+
+
+def test_type_folder_linked_from_outside_is_not_deleted(type_dirs, tmp_path):
+    _, user = type_dirs
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "README.md").write_text("---\nname: linked\n---\n", encoding="utf-8")
+    try:
+        (user / "linked").symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not allowed here")
+
+    assert get_project_type("linked") is None
+    assert "error" in delete_project_type("linked")
+    assert (target / "README.md").is_file()
+
+
+# ---------------------------------------------------------------------------
+# get_project_template
+# ---------------------------------------------------------------------------
+
+def _write_template(parent: Path, name: str, body: str) -> Path:
+    d = parent / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "template.md").write_text(body, encoding="utf-8")
+    return d
+
+
+def test_template_of_custom_type(type_dirs):
+    builtin, user = type_dirs
+    _write_template(builtin, "generic", "---\nproject_type: generic\n---\n")
+    _write_template(user, "my-type", "---\nproject_type: my-type\ncustom: yes\n---\n")
+
+    result = get_project_template("my-type")
+
+    assert result["project_type"] == "my-type"
+    assert "custom: yes" in result["template_content"]
+
+
+@pytest.mark.parametrize("name", ["", "..", "../outside", "My Type"])
+def test_template_name_that_is_not_a_slug_gets_the_unchanged_generic_template(type_dirs, name):
+    builtin, user = type_dirs
+    _write_template(builtin, "generic", "---\nproject_type: generic\n---\n")
+    _write_template(user.parent, "outside", "OUTSIDE CONTENT")
+    _write_template(user.parent, "", "PARENT CONTENT")
+
+    result = get_project_template(name)
+
+    assert result["project_type"] == "generic"
+    assert result.get("fallback") is True
+    assert "OUTSIDE CONTENT" not in result["template_content"]
+    assert "PARENT CONTENT" not in result["template_content"]
+    assert "project_type: generic" in result["template_content"]
+
+
+def test_template_absolute_path_gets_the_generic_template(type_dirs, tmp_path):
+    builtin, _ = type_dirs
+    _write_template(builtin, "generic", "---\nproject_type: generic\n---\n")
+    target = _write_template(tmp_path, "elsewhere", "ELSEWHERE CONTENT")
+
+    result = get_project_template(str(target))
+
+    assert result.get("fallback") is True
+    assert "ELSEWHERE CONTENT" not in result["template_content"]
 
 
 def test_create_project_from_template_duplicate_name_returns_structured_error(tmp_path, monkeypatch):
