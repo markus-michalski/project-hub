@@ -33,9 +33,15 @@ def get_connection() -> sqlite3.Connection:
     # Longer timeout on network paths to survive transient SQLITE_BUSY spikes
     timeout = 30.0 if _is_network_path(db_path) else 5.0
     conn = sqlite3.connect(db_path, timeout=timeout)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+    except BaseException:
+        # A setup failure (often "database is locked" on the WAL pragma) must not leave the
+        # handle open: the caller retries, and an open handle can keep the file locked.
+        conn.close()
+        raise
     return conn
 
 
@@ -61,7 +67,8 @@ def _connect_with_retry() -> sqlite3.Connection:
                     file=sys.stderr,
                 )
                 time.sleep(_BUSY_RETRY_DELAY * (attempt + 1))
-    raise last_exc  # type: ignore[misc]
+    assert last_exc is not None
+    raise last_exc
 
 
 @contextmanager

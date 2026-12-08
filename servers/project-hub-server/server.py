@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import sqlite3
 from typing import Any, Callable, TypeVar, cast
 
 from mcp.server.mcpserver import MCPServer
@@ -64,8 +65,9 @@ mcp = MCPServer("project-hub-mcp")
 # MCPServer passes only a ToolError's message to the client; any other exception counts
 # as a crash and the model sees nothing but "Error executing tool <name>". The tools raise
 # ValueError/OSError on purpose, with reasons the skills act on (file not found, attachment
-# still present, file left on disk), so those two become a ToolError with the same text.
-# Every other exception stays hidden (project-hub#165).
+# still present, file left on disk), so those two become a ToolError with the same text, and
+# so does sqlite3's "database is locked" (project-hub#169). Every other exception stays
+# hidden (project-hub#165).
 _ANTICIPATED_ERRORS = (ValueError, OSError)
 
 # The SDK logs a ToolError at INFO without a traceback. A real bug that happens to raise
@@ -97,6 +99,13 @@ def _tool(annotations: ToolAnnotations | None = None) -> Callable[[_F], _F]:
             try:
                 return fn(*args, **kwargs)
             except _ANTICIPATED_ERRORS as exc:
+                _log.info("%s refused: %s", fn.__name__, exc, exc_info=True)
+                raise ToolError(str(exc)) from exc
+            except sqlite3.OperationalError as exc:
+                # A lock held by another process is a reason the user can act on (close the
+                # other session, wait for the sync client). Other SQLite errors stay hidden.
+                if "database is locked" not in str(exc).lower():
+                    raise
                 _log.info("%s refused: %s", fn.__name__, exc, exc_info=True)
                 raise ToolError(str(exc)) from exc
 
