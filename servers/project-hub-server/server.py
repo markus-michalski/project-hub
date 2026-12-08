@@ -447,10 +447,12 @@ def tool_attach_file(note_id: int, file_path: str) -> dict:
 
     file_path: absolute path to the source file (original is not moved/deleted).
     Returns {"name", "path", "size", "sha256", "text_status", "text_path"}.
-    - text_status: extracted | failed | image | unsupported | empty — whether readable
-      text could be obtained (image = skipped by design, Claude reads images natively).
-    - text_path: path to the readable text (the generated .md sibling, or the file itself
-      when it is already Markdown), else null.
+    - text_status: extracted | ocr | failed | image | unsupported | empty — whether readable
+      text could be obtained (image = skipped by design, Claude reads images natively; ocr =
+      machine OCR text of an image, opt-in via config `ocr_images`, UNVERIFIED — may contain
+      recognition errors, never cite it as an authoritative source).
+    - text_path: path to the readable text (the generated .md sibling, the .ocr.md sibling for
+      an OCR'd image, or the file itself when it is already Markdown), else null.
     - sha256: content hash of the stored bytes.
     If the same bytes already exist elsewhere in the project, an extra "duplicate_of"
     key points at the existing copy (a hint only — the file is still attached).
@@ -521,9 +523,11 @@ def tool_reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dic
 
     Regenerates stale or raw-dump text siblings and fills in the reading status, text path
     and SHA-256 for attachments recorded before those were tracked, retries attachments
-    whose extraction failed earlier, then refreshes the full-text index. Originals are never
-    modified, and a ``<name>.md`` slot that is itself a real attachment (e.g. ``x.pdf.md``
-    next to ``x.pdf``) or that holds a file the plugin did not generate is never overwritten.
+    whose extraction failed earlier, then refreshes the full-text index. Once OCR is enabled
+    (config `ocr_images`), image attachments of an OCR-eligible raster format are OCR'd too,
+    so images attached before OCR was on become searchable. Originals are never modified, and
+    a sibling slot that is itself a real attachment (e.g. ``x.pdf.md`` next to ``x.pdf``) or
+    that holds a file the plugin did not generate is never overwritten.
 
     dry_run: True (default) only reports what would change — nothing is written. Pass
         False to apply. Always review a dry run first; regenerated siblings overwrite the
@@ -549,8 +553,10 @@ def tool_search_notes(query: str, project_id: int = 0) -> list[dict]:
 
     Each result has the note's fields plus project_name/project_slug and:
     - source_type: "note" (the note's title/content matched) or "attachment" (an
-      attachment's extracted text matched);
+      attachment's extracted or OCR text matched);
     - attachment_name: the matching attachment's file name for an attachment hit, else null;
+    - is_ocr: true when the hit came from machine OCR text of an image (unverified, may
+      contain errors), false for note text and verified extracted attachment text;
     - snippet: a short excerpt around the match.
 
     A note can appear once per matching source, so the source is precise. Ordered by

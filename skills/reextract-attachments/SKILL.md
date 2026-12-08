@@ -17,7 +17,10 @@ argument-hint: "[project-name]"
 Bring attachments that predate the clean extraction (#148/#149) up to date: replace raw
 MIME dumps and stale conversions with clean text, record each attachment's reading status
 and content hash, and refresh the full-text index so the text becomes searchable.
-Attachments whose extraction failed earlier are retried too.
+Attachments whose extraction failed earlier are retried too. When OCR is enabled (config
+`ocr_images`, project-hub#167), image attachments that were stored before OCR was turned on
+are OCR'd here as well, so their machine-read text becomes searchable (`.svg`/`.heic` stay
+unread).
 
 Originals are never touched. A `<name>.md` slot that is itself a real attachment (for
 example `x.pdf.md` sitting next to `x.pdf`), or that holds a file the plugin did not

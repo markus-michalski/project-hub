@@ -38,6 +38,23 @@ docs_root: ~/Documents/project-hub
 # Default: ~/.project-hub/knowledge/
 # knowledge_root: ~/.project-hub/knowledge
 
+# OCR for image attachments (opt-in, off by default)
+# When on, a newly attached raster image (.png/.jpg/.webp/.gif/.bmp/.tiff — not .svg/.heic)
+# gets a <name>.ocr.md sibling of text read by RapidOCR, so screenshots become searchable.
+# That text is MACHINE-GENERATED and UNVERIFIED: it can contain recognition errors and is
+# labelled as OCR everywhere (search results, coverage, the overview) — never treat it as a
+# verified source.
+#
+# This needs the optional `rapidocr` dependency (~214 MB, mostly OpenCV), which is why it is
+# opt-in. Install it into the plugin venv once:
+#   ~/.project-hub/venv/bin/pip install -r <plugin-root>/requirements-ocr.txt
+# The bundled models work offline from the first run (no download). If the dependency is
+# missing or broken, image attachments simply stay unread (text_status "image") and a warning
+# is printed — attaching never fails. Images attached before turning this on can be processed
+# afterwards with the reextract-attachments skill.
+#
+# ocr_images: false
+
 # Your identity (used in communication drafts as sender context)
 user:
   name: "Your Name"

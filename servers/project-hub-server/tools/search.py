@@ -5,7 +5,7 @@ import sqlite3
 import sys
 
 from .db import db_connection
-from .search_index import FTS_TABLE, _fts_query_string, index_available
+from .search_index import FTS_TABLE, SOURCE_TYPE_OCR, _fts_query_string, index_available
 
 # Trigram needs at least 3 characters; shorter queries use the LIKE path instead.
 _MIN_TRIGRAM_LEN = 3
@@ -26,6 +26,9 @@ def search_notes(query: str, project_id: int = 0) -> list[dict]:
       when an attachment's extracted text matched;
     - ``attachment_name``: the matching attachment's file name for an attachment hit, else
       ``None``;
+    - ``is_ocr``: ``True`` when the match came from machine OCR text of an image
+      (``text_status == "ocr"``, project-hub#167) — unverified, may contain errors — and
+      ``False`` for note text and verified extracted attachment text;
     - ``snippet``: a short excerpt around the match.
 
     A note can appear more than once — once per matching source (its own text and each
@@ -77,7 +80,16 @@ def _search_notes_fts(query: str, project_id: int = 0) -> list[dict]:
     for row in rows:
         result = dict(row)
         source_ref = result.pop("source_ref")
-        result["attachment_name"] = source_ref if result["source_type"] == "attachment" else None
+        raw_type = result["source_type"]
+        is_ocr = raw_type == SOURCE_TYPE_OCR
+        if raw_type in ("attachment", SOURCE_TYPE_OCR):
+            # Normalise the OCR marker back to "attachment" so existing skills that branch on
+            # source_type keep working; the OCR flag rides along separately (project-hub#167).
+            result["source_type"] = "attachment"
+            result["attachment_name"] = source_ref
+        else:
+            result["attachment_name"] = None
+        result["is_ocr"] = is_ocr
         results.append(result)
     return results
 
@@ -129,6 +141,7 @@ def _search_notes_like(query: str, project_id: int = 0) -> list[dict]:
         result = dict(row)
         result["source_type"] = "note"
         result["attachment_name"] = None
+        result["is_ocr"] = False
         source = result["content"] if query.lower() in result["content"].lower() else result["title"]
         result["snippet"] = _excerpt(source, query)
         results.append(result)

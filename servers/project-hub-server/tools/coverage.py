@@ -27,7 +27,7 @@ def project_coverage(project_id: int) -> dict:
         {
           "notes": {"total": N, "indexed": I},
           "attachments": {
-            "total": M, "with_text": W, "empty": E, "not_readable": K,
+            "total": M, "with_text": W, "ocr": O, "empty": E, "not_readable": K,
             "by_status": {status: count, ...},
           },
           "search_mode": "index" | "like",
@@ -38,8 +38,10 @@ def project_coverage(project_id: int) -> dict:
     ``indexed`` is how many notes the full-text index actually holds for the project; it is
     ``0`` and ``search_mode`` is ``"like"`` when the index cannot be used here, so the line
     never implies index coverage that is not there. ``with_text`` counts ``extracted``
-    attachments; ``not_readable`` counts ``image``/``failed``/``unsupported``/``unknown``
-    (a legacy entry without a status is ``unknown``); ``empty`` (read but no text) is neither.
+    (verified) attachments; ``ocr`` counts machine-OCR'd images (project-hub#167), readable
+    but unverified, and is kept apart from ``with_text`` for exactly that reason;
+    ``not_readable`` counts ``image``/``failed``/``unsupported``/``unknown`` (a legacy entry
+    without a status is ``unknown``); ``empty`` (read but no text) is none of these.
     """
     project = get_project_by_id(project_id)
     if project is None:
@@ -54,6 +56,7 @@ def project_coverage(project_id: int) -> dict:
     by_status: Counter = Counter()
     not_readable_files: list[dict] = []
     with_text = 0
+    ocr = 0
     empty = 0
     total_attachments = 0
     for note in notes:
@@ -63,6 +66,8 @@ def project_coverage(project_id: int) -> dict:
             by_status[status] += 1
             if status == "extracted":
                 with_text += 1
+            elif status == "ocr":
+                ocr += 1
             elif status == "empty":
                 empty += 1
             if status in _NOT_READABLE_STATUSES:
@@ -76,13 +81,14 @@ def project_coverage(project_id: int) -> dict:
     not_readable = len(not_readable_files)
     mode = "index" if index_available() else "like"
     indexed = count_indexed_notes(project_id)
-    line = _coverage_line(len(notes), mode, with_text, not_readable, by_status)
+    line = _coverage_line(len(notes), mode, with_text, ocr, not_readable, by_status)
 
     return {
         "notes": {"total": len(notes), "indexed": indexed},
         "attachments": {
             "total": total_attachments,
             "with_text": with_text,
+            "ocr": ocr,
             "empty": empty,
             "not_readable": not_readable,
             "by_status": dict(sorted(by_status.items())),
@@ -94,7 +100,7 @@ def project_coverage(project_id: int) -> dict:
 
 
 def _coverage_line(
-    total_notes: int, mode: str, with_text: int, not_readable: int, by_status: Counter
+    total_notes: int, mode: str, with_text: int, ocr: int, not_readable: int, by_status: Counter
 ) -> str:
     """A single German line a skill prints verbatim under search/resume output."""
     mode_label = "Volltextindex" if mode == "index" else "LIKE-Fallback, Index nicht verfügbar"
@@ -102,6 +108,9 @@ def _coverage_line(
         f"{_count(total_notes, 'Notiz', 'Notizen')} durchsucht ({mode_label})",
         f"{_count(with_text, 'Anhang', 'Anhänge')} mit lesbarem Text",
     ]
+    if ocr:
+        # Only mention OCR when there is any, so projects without it keep the old line.
+        parts.append(f"{_count(ocr, 'Anhang', 'Anhänge')} mit OCR-Text (maschinell, ungeprüft)")
     unreadable = f"{_count(not_readable, 'Anhang', 'Anhänge')} nicht lesbar"
     if not_readable:
         detail = ", ".join(

@@ -81,6 +81,22 @@ def test_render_lists_every_note_and_attachment_with_paths():
     assert "/docs/misc/1.md" in md
 
 
+def test_render_shows_ocr_status_and_not_under_not_readable():
+    # OCR text is readable: it must appear with status `ocr` in the attachment table and
+    # in the status breakdown, never under "Nicht lesbar" (project-hub#167).
+    notes = [_note(1, "Screenshot", "note", "2026-01-01 10:00:00", [
+        {"name": "shot.png", "path": "/docs/attachments/shot.png",
+         "sha256": "c" * 64, "text_status": "ocr",
+         "text_path": "/docs/attachments/shot.png.ocr.md"},
+    ])]
+    md = _render_overview({"name": "Demo", "slug": "demo"}, notes)
+
+    assert "shot.png" in md
+    assert "ocr" in md                                   # status rendered
+    # The "Nicht lesbar (N)" section must report zero and not list the OCR image.
+    assert "## Nicht lesbar (0)" in md
+
+
 def test_render_has_do_not_edit_banner():
     md = _render_overview({"name": "Demo", "slug": "demo"}, [])
     low = md.lower()

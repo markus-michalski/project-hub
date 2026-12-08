@@ -92,6 +92,38 @@ def test_coverage_empty_project_has_no_not_readable(project):
     assert cov["not_readable_files"] == []
 
 
+def test_coverage_counts_ocr_separately(project):
+    # OCR text is readable but unverified: counted as `ocr`, never as `with_text`
+    # (verified) and never as `not_readable` (project-hub#167).
+    note = add_note(project["id"], "N1", "body")
+    _set_attachments(note["id"], [
+        {"name": "deck.pdf", "path": "/a/deck.pdf", "sha256": "4" * 64,
+         "text_status": "extracted", "text_path": "/a/deck.pdf.md"},
+        {"name": "shot.png", "path": "/a/shot.png", "sha256": "7" * 64,
+         "text_status": "ocr", "text_path": "/a/shot.png.ocr.md"},
+    ])
+
+    att = project_coverage(project["id"])["attachments"]
+
+    assert att["total"] == 2
+    assert att["with_text"] == 1        # the extracted one only
+    assert att["ocr"] == 1              # the OCR one
+    assert att["not_readable"] == 0     # OCR is readable
+    assert att["by_status"]["ocr"] == 1
+
+
+def test_coverage_line_mentions_ocr(project):
+    note = add_note(project["id"], "N1", "body")
+    _set_attachments(note["id"], [
+        {"name": "shot.png", "path": "/a/shot.png", "sha256": "7" * 64,
+         "text_status": "ocr", "text_path": "/a/shot.png.ocr.md"},
+    ])
+
+    line = project_coverage(project["id"])["line"]
+    assert "OCR" in line
+    assert "1 Anhang mit OCR-Text" in line
+
+
 def test_coverage_project_not_found():
     assert "error" in project_coverage(999999)
 

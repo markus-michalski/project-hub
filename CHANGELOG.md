@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- opt-in OCR for image attachments via RapidOCR (config `ocr_images`, off by default). A
+  newly attached raster image (`.png`/`.jpg`/`.webp`/`.gif`/`.bmp`/`.tiff`; `.svg`/`.heic`
+  stay unread) gets a `<name>.ocr.md` sibling of machine-read text with a new `text_status`
+  `ocr`, clearly marked as unverified; CJK-only and low-confidence lines are filtered out.
+  The text is indexed and findable, with search results, coverage and the overview labelling
+  it as OCR (`is_ocr`), never as verified content. The backend is loaded lazily like
+  MarkItDown and is an optional dependency (`requirements-ocr.txt`, ~214 MB); when it is
+  missing or broken the image degrades to `image` with a stderr warning and attaching never
+  fails. `reextract-attachments` OCRs images stored before the feature was enabled (#167)
 - extract `.eml` attachments into clean text (header block, decoded body, inner
   attachment text, forwarded mails) instead of MarkItDown's raw MIME dump, with
   visible caps on body size and attachment sections; no sibling on parse failure,

@@ -1,0 +1,9 @@
+# Optional dependency for the opt-in OCR feature (config `ocr_images`, project-hub#167).
+# NOT installed by default and NOT part of requirements.txt / CI: it adds ~214 MB (mostly
+# OpenCV) that only sessions using OCR need. Install into the plugin venv when you turn OCR on:
+#   ~/.project-hub/venv/bin/pip install -r requirements-ocr.txt
+#
+# RapidOCR uses the onnxruntime that markitdown already pulls in transitively (no second pin,
+# no version conflict) and ships its PP-OCRv6 small models inside the wheel, so OCR works
+# offline from the first run.
+rapidocr>=3,<4
