@@ -39,30 +39,43 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
-@contextmanager
-def db_connection() -> Generator[sqlite3.Connection, None, None]:
-    """Context manager with automatic retry on SQLITE_BUSY (network shares)."""
-    last_exc: Exception | None = None
+def _connect_with_retry() -> sqlite3.Connection:
+    """Open a connection, retrying only while SQLITE_BUSY blocks the setup.
+
+    The retry wraps connection setup alone (get_connection does sqlite3.connect
+    plus the WAL and foreign-keys pragmas). A lock encountered while the caller
+    runs its query must not be retried — the context body may already have
+    written — so it is left to propagate from the with-block unchanged.
+    """
+    last_exc: sqlite3.OperationalError | None = None
     for attempt in range(_BUSY_RETRY_COUNT):
         try:
-            conn = get_connection()
-            try:
-                yield conn
-            finally:
-                conn.close()
-            return
+            return get_connection()
         except sqlite3.OperationalError as exc:
-            if "database is locked" in str(exc).lower():
-                last_exc = exc
-                if attempt < _BUSY_RETRY_COUNT - 1:
-                    print(
-                        f"[project-hub] DB locked (attempt {attempt + 1}/{_BUSY_RETRY_COUNT}), retrying…",
-                        file=sys.stderr,
-                    )
-                    time.sleep(_BUSY_RETRY_DELAY * (attempt + 1))
-            else:
+            if "database is locked" not in str(exc).lower():
                 raise
+            last_exc = exc
+            if attempt < _BUSY_RETRY_COUNT - 1:
+                print(
+                    f"[project-hub] DB locked (attempt {attempt + 1}/{_BUSY_RETRY_COUNT}), retrying…",
+                    file=sys.stderr,
+                )
+                time.sleep(_BUSY_RETRY_DELAY * (attempt + 1))
     raise last_exc  # type: ignore[misc]
+
+
+@contextmanager
+def db_connection() -> Generator[sqlite3.Connection, None, None]:
+    """Context manager with automatic retry on SQLITE_BUSY during setup.
+
+    Only the connection setup is retried. An error raised inside the with-body
+    (including "database is locked") propagates to the caller unchanged.
+    """
+    conn = _connect_with_retry()
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:

@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Fixed
-- Nothing yet
+- A locked database during a query now reports "database is locked" instead of `RuntimeError: generator didn't stop after throw()`. The five retries apply only while the database is opened (#169)
 
 ### Security
 - Nothing yet
