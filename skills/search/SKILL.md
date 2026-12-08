@@ -60,8 +60,9 @@ result's `id` internally so a later request ("open the Kickoff note") or step 5'
 follow-up can be resolved without re-searching.
 
 Note results now also carry `source_type` (`"note"` or `"attachment"`), `attachment_name` (the file
-name when `source_type` is `"attachment"`, otherwise null) and `snippet` (a short excerpt around the
-match). The same note can appear more than once — once per matching source, e.g. once for its own
+name when `source_type` is `"attachment"`, otherwise null), `is_ocr` (true when the hit came from
+machine OCR text of an image — unverified, may contain errors) and `snippet` (a short excerpt around
+the match). The same note can appear more than once — once per matching source, e.g. once for its own
 text and once for a matching attachment — and that is intended: the source makes an answer checkable,
 especially when a decision was found inside an attached mail or PDF rather than the note body. Results
 are ordered by relevance (best match first), not by date.
@@ -84,7 +85,9 @@ are ordered by relevance (best match first), not by date.
 
 For the **Quelle** column: when `source_type` is `"note"`, show "Notiz"; when it is
 `"attachment"`, show "Anhang: [attachment_name]" so it is clear the match came from an attached
-file, not the note body. Keep the **Auszug** short (the `snippet` field, trimmed to one line).
+file, not the note body. When `is_ocr` is true, append " (OCR, ungeprüft)" so it is clear the
+match came from machine-read image text that may contain errors — never present an OCR hit as a
+verified fact. Keep the **Auszug** short (the `snippet` field, trimmed to one line).
 
 If no results in a category → "Keine Notizen gefunden." / "Keine Kontakte gefunden."
 

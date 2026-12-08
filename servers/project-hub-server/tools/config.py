@@ -26,6 +26,9 @@ def get_config() -> dict:
             "email_signature": "",
             "default_tone": "professional",
         },
+        # Opt-in OCR for image attachments (project-hub#167). Off by default because the
+        # optional `rapidocr` dependency it needs adds ~214 MB (see requirements-ocr.txt).
+        "ocr_images": False,
     }
 
     config_path = Path.home() / ".project-hub" / "config.yaml"
@@ -55,6 +58,16 @@ def get_docs_root() -> Path:
 def get_db_path_from_config() -> Path:
     """Return the configured database path."""
     return Path(get_config()["db_path"])
+
+
+def is_ocr_enabled() -> bool:
+    """True when OCR of image attachments is turned on in config (project-hub#167).
+
+    Off by default. The flag only gates whether the optional `rapidocr` backend is
+    loaded at all; a missing or broken install still degrades safely (see
+    tools/attachments.py._get_ocr_engine).
+    """
+    return bool(get_config().get("ocr_images", False))
 
 
 def get_knowledge_root() -> Path:

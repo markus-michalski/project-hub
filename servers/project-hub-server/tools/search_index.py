@@ -215,23 +215,35 @@ def count_indexed_notes(project_id: int) -> int:
     return int(row[0]) if row else 0
 
 
-def _attachment_texts(attachments_json: str) -> list[tuple[str, str]]:
-    """``(attachment name, extracted text)`` for every attachment with readable text.
+# Attachment reading statuses whose text is indexed. ``extracted`` is verified text;
+# ``ocr`` is machine OCR text (project-hub#167), indexed too but flagged in results via a
+# distinct source_type so search and coverage can label it as OCR, never verified.
+_INDEXED_STATUSES = ("extracted", "ocr")
 
-    Only ``text_status == "extracted"`` attachments carry text; others (images,
-    unsupported, failed, empty) contribute no row. A missing or unreadable sibling is
-    skipped rather than raised — an old or hand-removed file must not break indexing
-    (the repair path is project-hub#151). Text that is not valid UTF-8 (e.g. a
+# The FTS ``source_type`` written for an OCR attachment row. A distinct value (not a new
+# column) keeps OCR identifiable without an index-schema migration; search.py normalises it
+# back to "attachment" for callers and sets ``is_ocr``.
+SOURCE_TYPE_OCR = "attachment_ocr"
+
+
+def _attachment_texts(attachments_json: str) -> list[tuple[str, str, str]]:
+    """``(attachment name, text, text_status)`` for every attachment with readable text.
+
+    Only ``extracted`` (verified) and ``ocr`` (machine OCR, project-hub#167) attachments
+    carry text; others (images, unsupported, failed, empty) contribute no row. A missing or
+    unreadable sibling is skipped rather than raised — an old or hand-removed file must not
+    break indexing (the repair path is project-hub#151). Text that is not valid UTF-8 (e.g. a
     CP1252-encoded ``.md`` attachment, whose text path is the file itself) is indexed with
     replacement characters instead of failing.
     """
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str, str]] = []
     try:
         entries = json.loads(attachments_json or "[]")
     except (TypeError, json.JSONDecodeError):
         return out
     for att in entries:
-        if att.get("text_status") != "extracted":
+        status = att.get("text_status")
+        if status not in _INDEXED_STATUSES:
             continue
         text_path = att.get("text_path")
         if not text_path:
@@ -241,7 +253,7 @@ def _attachment_texts(attachments_json: str) -> list[tuple[str, str]]:
         except (OSError, ValueError):
             continue
         name = att.get("name") or Path(text_path).name
-        out.append((name, text))
+        out.append((name, text, status))
     return out
 
 
@@ -257,8 +269,9 @@ def _insert_note_rows(
     existing rows were already deleted (see :func:`sync_note`) or that the table is fresh
     (backfill)."""
     conn.execute(_INSERT_SQL, (project_id, note_id, "note", "", title, content))
-    for name, text in _attachment_texts(attachments_json):
-        conn.execute(_INSERT_SQL, (project_id, note_id, "attachment", name, name, text))
+    for name, text, status in _attachment_texts(attachments_json):
+        source_type = SOURCE_TYPE_OCR if status == "ocr" else "attachment"
+        conn.execute(_INSERT_SQL, (project_id, note_id, source_type, name, name, text))
 
 
 def _write_index(what: str, action: Callable[[sqlite3.Connection], object]) -> None:
