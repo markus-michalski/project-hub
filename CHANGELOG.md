@@ -8,83 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- opt-in OCR for image attachments via RapidOCR (config `ocr_images`, off by default). A
-  newly attached raster image (`.png`/`.jpg`/`.webp`/`.gif`/`.bmp`/`.tiff`; `.svg`/`.heic`
-  stay unread) gets a `<name>.ocr.md` sibling of machine-read text with a new `text_status`
-  `ocr`, clearly marked as unverified; CJK-only and low-confidence lines are filtered out.
-  The text is indexed and findable, with search results, coverage and the overview labelling
-  it as OCR (`is_ocr`), never as verified content. The backend is loaded lazily like
-  MarkItDown and is an optional dependency (`requirements-ocr.txt`, ~214 MB); when it is
-  missing or broken the image degrades to `image` with a stderr warning and attaching never
-  fails. `reextract-attachments` OCRs images stored before the feature was enabled (#167)
-- extract `.eml` attachments into clean text (header block, decoded body, inner
-  attachment text, forwarded mails) instead of MarkItDown's raw MIME dump, with
-  visible caps on body size and attachment sections; no sibling on parse failure,
-  never a raw dump (#148)
-- record a reading status (extracted/failed/image/unsupported/empty), text path and
-  SHA-256 content hash per attachment, with a duplicate-of hint for repeated bytes (#149)
-- full-text index (SQLite FTS5, trigram tokenizer) over note titles/content and
-  extracted attachment text, so a substring finds a compound word and a decision buried
-  in a mail or PDF is searchable; kept in sync on note/attachment changes, project import
-  and project deletion, built and backfilled once at startup for existing databases (a
-  failed build is rolled back and retried on the next start), and fail-closed to the old
-  `LIKE` search where FTS5/trigram is unavailable, including a database opened on a machine
-  with an older SQLite; updating the index never fails a note or attachment write, and an
-  index that missed a write (a failed update, or a shared database edited on a machine
-  that cannot use it) is not used until the next start rebuilds it (#150)
-- `reextract-attachments` skill and `tool_reextract_attachments` to bring attachments
-  stored before the clean extraction up to date: replaces raw-dump/stale text siblings
-  with clean text, fills in reading status and SHA-256, retries attachments whose
-  extraction failed earlier, and refreshes the index. Dry run by default; never modifies an
-  original or a `<name>.md` slot that is a real attachment or holds a file the plugin did
-  not generate; a missing original is reported, not raised; a re-run changes no stored
-  data (#151)
-- generated per-project overview file (`_overview.md` in the project's docs folder,
-  marked "do not edit") listing every note and attachment with date, type, owner note,
-  path and reading status; files whose text could not be read (image, failed, unsupported,
-  unknown) are grouped in a "Nicht lesbar" section up top with counts, duplicate files
-  (same SHA-256) are marked, and the file is free of timestamps so the same project state
-  always renders identical bytes. Regenerated automatically after every note/attachment
-  change and on demand via `tool_generate_overview`; a project without a docs folder is a
-  clear no-op, never a crash (#153)
-- `tool_project_coverage` reports what a project's search and resume actually cover: notes
-  total vs. indexed, attachments total / with readable text / not readable (with a per-status
-  breakdown and the list of unreadable files), and whether the full-text index or the `LIKE`
-  fallback is in use, plus a ready-to-print coverage line. The search, resume and summarize
-  skills now print the coverage line and forbid claiming absence ("keine Entscheidung",
-  "nothing found") without it — a zero-hit search names the files whose text could not be
-  read and says when attachment text was not searched at all (#154)
-- retrieval acceptance harness (`tests/acceptance/`): a runner that measures how often a
-  question's expected source is among the top-N search hits, comparing the current checkout
-  against the pre-epic baseline tag (run from a separate checkout) side by side and printing
-  the #154 coverage numbers; a synthetic fixture project and a dedicated CI job exercise it
-  on every push, the real question file stays outside the repo (the runner refuses an in-repo
-  path), and the procedure documents the manual Claude-level citation check (#155)
+- Nothing yet
 
 ### Changed
-- `tool_search_notes` / the search skill now query the full-text index: matches in
-  extracted attachment text are found too, each hit carries its source (note or the
-  attachment's file name) and a snippet, and results are ranked by relevance (newest note
-  as the tie-breaker) instead of strictly newest first. A note can appear once per matching
-  source. Queries under three characters, or any query when the index is unavailable or
-  cannot be read, keep the previous title/content substring search, newest first. User input
-  is trimmed and quoted, so special characters never cause a search error. Existing result
-  keys are unchanged; the meeting-prep skill shows each note once (#152)
-- `tool_remove_attachment` now requires `confirm=True` (no default, a real boolean: `"yes"`
-  or `1` are rejected) and refuses anything else before touching the note, because removing
-  an attachment deletes the file and its extracted text for good and the attachment is often
-  the only copy. The edit-note skill asks a yes/no question naming the attachment, in its
-  own message, before passing it. The database, search index and overview are updated before
-  the files are deleted, so a failed deletion leaves a recoverable file instead of a
-  reference to a deleted one, and the error names every path left on disk. Callers of the
-  MCP tool must pass `confirm=True` (#126)
-- `tool_delete_project` now requires `confirm=True` (no default, a real boolean) and refuses
-  anything else before looking up the project: it deletes the notes, contacts and the whole
-  docs folder with every attachment. `tool_import_project` with `merge_strategy="overwrite"`
-  needs `confirm=True` too, because it deletes the existing project the same way and the
-  export contains no attachments. The compose skill first tries `skip`, and only on a conflict
-  asks a yes/no question naming the project before overwriting; delete-testdata confirms
-  through its `zz-sandbox-` prefix gate. Callers of these tools must pass `confirm=True` (#163)
+- Nothing yet
 
 ### Deprecated
 - Nothing yet
@@ -93,26 +20,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nothing yet
 
 ### Fixed
-- Tool errors now reach the model with their reason ("File not found: …", "Note not found:
-  …", the paths of files that could not be deleted) instead of only "Error executing tool
-  <name>". Every tool turns an anticipated `ValueError` or `OSError` into a tool error with
-  the same text; other exceptions stay hidden as before and the original is logged with
-  its traceback. Read-only tools carry the MCP `readOnlyHint` annotation and the tools that
-  delete data for good an explicit `destructiveHint`, so a client can tell them apart (#165)
-- Deleting a note no longer leaves its attachment files on disk with nothing pointing at
-  them. `tool_delete_note` refuses while the note still has attachments whose file exists
-  and that no other note points at, and names them; remove them first with
-  `tool_remove_attachment` after confirming each one. Notes without such attachments are
-  deleted as before (#164)
-- Importing a project no longer copies the notes' attachment entries: they pointed at the
-  source project's files, and removing such an attachment from the imported note deleted
-  the original. `tool_remove_attachment` now never deletes a file another note still points
-  at; it drops only the reference and lists the file under `kept_referenced_files`.
-  `tool_delete_project` still removes the whole docs folder, including files that a note
-  imported into another project before this fix may still point at (#164)
+- Nothing yet
 
 ### Security
 - Nothing yet
+
+## [2.8.0] - 2026-12-08
+
+### Added
+- opt-in OCR for image attachments with RapidOCR (#168)
+- guard project and note deletion, pass tool error reasons through (#166)
+- require confirmation before deleting an attachment (#161)
+- add retrieval acceptance harness (#155) (#160)
+- clean .eml text and per-attachment reading status (#157)
+
+### Changed
+- Phase 3 (#156): generated project overview and search/resume coverage reporting (#159)
+- Phase 2 (#156): full-text index, safe re-extraction, ranked search with sources (#158)
+- bump actions/setup-python (#142)
+- Dependabot auf monatlichen Rhythmus umstellen (#144)
+- bump the pip-all group across 1 directory with 3 updates (#140)
+- bump the pip-all group across 1 directory with 4 updates (#138)
 
 ## [2.7.1] - 2026-09-17
 
@@ -364,7 +292,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MIT License
 - Comprehensive README with installation instructions
 
-[Unreleased]: https://github.com/markus-michalski/project-hub/compare/v2.7.1...HEAD
+[Unreleased]: https://github.com/markus-michalski/project-hub/compare/v2.8.0...HEAD
 [1.0.0]: https://github.com/markus-michalski/claude-agents-project-management/releases/tag/v1.0.0
 [1.1.0]: https://github.com/markus-michalski/project-hub/releases/tag/v1.1.0
 [1.3.0]: https://github.com/markus-michalski/project-hub/releases/tag/v1.3.0
@@ -387,3 +315,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [2.6.1]: https://github.com/markus-michalski/project-hub/releases/tag/v2.6.1
 [2.7.0]: https://github.com/markus-michalski/project-hub/releases/tag/v2.7.0
 [2.7.1]: https://github.com/markus-michalski/project-hub/releases/tag/v2.7.1
+[2.8.0]: https://github.com/markus-michalski/project-hub/releases/tag/v2.8.0
