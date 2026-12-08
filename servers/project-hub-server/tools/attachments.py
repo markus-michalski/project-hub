@@ -219,15 +219,16 @@ def _derived_sibling_slot(dest: Path) -> Path:
     up. The one exception is an OCR-eligible raster image while OCR is on: regeneration writes
     ``<name>.ocr.md`` there instead (project-hub#167), so that is the slot to clear first.
     """
-    suffix = dest.suffix.lower()
-    if suffix in _OCR_EXTENSIONS and is_ocr_enabled():
+    if _uses_ocr_slot(dest):
         return dest.with_name(dest.name + OCR_SIBLING_SUFFIX)
     return dest.with_name(dest.name + ".md")
 
 
-def _is_ocr_slot(sibling: Path) -> bool:
-    """True when ``sibling`` is an OCR text slot (``<name>.ocr.md``)."""
-    return sibling.name.endswith(OCR_SIBLING_SUFFIX)
+def _uses_ocr_slot(original: Path) -> bool:
+    """True when regeneration of ``original`` writes the OCR slot ``<name>.ocr.md``: an
+    OCR-eligible raster image while OCR is on. Decided from the original, not from the slot
+    name, so a file that is merely named ``foo.ocr`` keeps its ordinary ``foo.ocr.md`` slot."""
+    return original.suffix.lower() in _OCR_EXTENSIONS and is_ocr_enabled()
 
 
 def _should_reextract(status: Optional[str], path: Optional[str]) -> bool:
@@ -817,7 +818,7 @@ def reextract_attachments(dry_run: bool = True, project_id: int = 0) -> dict:
                     "reason": "sibling slot is itself a recorded attachment",
                 })
                 continue
-            if sibling.exists() and (status == "failed" or _is_ocr_slot(sibling)):
+            if sibling.exists() and (status == "failed" or _uses_ocr_slot(original)):
                 # A failed #149 entry never generated a sibling, and no entry that reaches
                 # here ever had a plugin-generated `.ocr.md` (an OCR'd image is recorded as
                 # `ocr` and is not reprocessed; `image` and legacy entries predate OCR). A

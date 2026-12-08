@@ -34,5 +34,12 @@ def strip_ocr_header(content: str) -> str:
     """
     if not content.startswith(_HEADER_MARKER):
         return content
-    _, separator, body = content.partition("\n\n")
-    return body if separator else ""
+    # Drop the header lines only (the comment line, the note line, then blank lines), so the
+    # recognised text survives even when a hand edit removed the separating blank line.
+    lines = content.splitlines(keepends=True)
+    i = 1
+    if i < len(lines) and lines[i].rstrip("\r\n") == _HEADER_NOTE:
+        i += 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    return "".join(lines[i:])

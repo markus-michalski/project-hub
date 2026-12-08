@@ -368,6 +368,34 @@ def test_reextract_never_deletes_foreign_file_in_ocr_slot_of_legacy_entry(
     assert any(r["name"] == "screenshot.png" for r in report["skipped"])
 
 
+def test_reextract_regenerates_md_sibling_of_file_named_dot_ocr(project, note, tmp_path, monkeypatch):
+    # A file literally named "foo.ocr" is no image: its slot is the ordinary "foo.ocr.md",
+    # which reextract regenerates — the name only looks like an OCR slot.
+    import json
+
+    from tools.db import db_connection
+
+    att_dir = Path(project["docs_path"]) / "attachments"
+    att_dir.mkdir(parents=True, exist_ok=True)
+    original = att_dir / "foo.ocr"
+    original.write_text("plain text content", encoding="utf-8")
+    stale = att_dir / "foo.ocr.md"
+    stale.write_text("stale generated sibling", encoding="utf-8")
+    legacy = [{"name": "foo.ocr", "path": str(original), "size": original.stat().st_size}]
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?", (json.dumps(legacy), note["id"])
+            )
+
+    _enable_ocr(monkeypatch, _FakeEngine(txts=("never used",), scores=(0.95,)))
+
+    report = reextract_attachments(dry_run=False, project_id=project["id"])
+
+    assert not any(r["name"] == "foo.ocr" for r in report["skipped"])
+    assert any(r["name"] == "foo.ocr" for r in report["regenerated"])
+
+
 def test_reextract_dry_run_does_not_touch_image(project, note, tmp_path, monkeypatch):
     monkeypatch.setattr(attachments_module, "is_ocr_enabled", lambda: False)
     img = _png(tmp_path)

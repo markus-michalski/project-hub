@@ -15,6 +15,13 @@ def test_strip_header_returns_only_recognised_text():
     assert strip_ocr_header(content) == "Zeile eins\nZeile zwei\n"
 
 
+def test_strip_header_keeps_text_when_blank_line_was_removed():
+    # A hand-edited sibling that kept the header but lost the blank line still keeps its
+    # recognised text in the index.
+    content = render_ocr_sibling("shot.png", "Zeile eins").replace("\n\n", "\n")
+    assert strip_ocr_header(content) == "Zeile eins\n"
+
+
 def test_strip_header_leaves_hand_edited_content_unchanged():
     content = "# Eigene Notizen\n\nvom Nutzer geschrieben"
     assert strip_ocr_header(content) == content
