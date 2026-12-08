@@ -219,8 +219,13 @@ Use `AskUserQuestion`:
 - Confirm deletion: "Typ '{name}' wirklich löschen? Diese Aktion kann nicht rückgängig gemacht werden."
   - Use `AskUserQuestion`: **Ja, löschen** / **Abbrechen**
 - Call `tool_delete_project_type(name)` — **unlike the two calls above, this response is NOT
-  wrapped** — the return value itself is directly `{"deleted": true, "name": ...}` or
-  `{"error": ...}`, not `{"result": {...}}`. Confirm the result to the user accordingly.
+  wrapped** — the return value itself is directly
+  `{"deleted": true, "name": ..., "restored_builtin": true|false}` or `{"error": ...}`, not
+  `{"result": {...}}`. Confirm the result to the user accordingly:
+  - `restored_builtin` is `true` → "Typ '{name}' gelöscht. Der eingebaute Typ '{name}' ist
+    wieder aktiv."
+  - `restored_builtin` is `false` → "Typ '{name}' gelöscht."
+  - `error` → show the error text.
 - Either way (deleted or cancelled at the Ja/Abbrechen step), continue to Step 8 afterward — same
   as the normal setting-change path.
 

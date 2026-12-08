@@ -248,6 +248,59 @@ def test_delete_override_removes_custom_and_restores_builtin(type_dirs):
     assert (builtin / "consulting").exists()
 
 
+@pytest.mark.parametrize("name", ["", ".", "..", "../sibling", "my-type/..", "My Type", "UPPER"])
+def test_delete_rejects_names_that_are_not_type_slugs(type_dirs, name):
+    builtin, user = type_dirs
+    sibling = user.parent / "sibling"
+    sibling.mkdir()
+    _make_type(user, "my-type", "My Type")
+
+    result = delete_project_type(name)
+
+    assert "error" in result
+    assert sibling.is_dir()
+    assert (user / "my-type").is_dir()
+    assert user.is_dir()
+
+
+def test_delete_rejects_absolute_path(type_dirs, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+
+    result = delete_project_type(str(target))
+
+    assert "error" in result
+    assert target.is_dir()
+
+
+def test_delete_plain_file_in_types_folder_is_not_found(type_dirs):
+    _, user = type_dirs
+    (user / "stray").write_text("not a type", encoding="utf-8")
+
+    result = delete_project_type("stray")
+
+    assert "error" in result
+    assert (user / "stray").is_file()
+
+
+@pytest.mark.parametrize("name", ["", "..", "../sibling", "My Type"])
+def test_get_returns_none_for_names_that_are_not_type_slugs(type_dirs, name):
+    _, user = type_dirs
+    sibling = user.parent / "sibling"
+    sibling.mkdir()
+    (sibling / "README.md").write_text("---\nname: sibling\n---\n", encoding="utf-8")
+
+    assert get_project_type(name) is None
+
+
+def test_get_returns_none_for_absolute_path(type_dirs, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "README.md").write_text("---\nname: elsewhere\n---\n", encoding="utf-8")
+
+    assert get_project_type(str(target)) is None
+
+
 def test_create_project_from_template_duplicate_name_returns_structured_error(tmp_path, monkeypatch):
     monkeypatch.setattr("tools.projects.get_docs_root", lambda: tmp_path)
     template = "---\nname: Dup Template Project\n---\n"

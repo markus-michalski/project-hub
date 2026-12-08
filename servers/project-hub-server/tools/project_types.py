@@ -29,6 +29,21 @@ def _slugify(name: str) -> str:
     return slug.strip("-")
 
 
+def _type_dir(root: Path, name: str) -> Optional[Path]:
+    """Return the folder of type ``name`` directly below ``root``, or None if the name is invalid.
+
+    A valid name is a non-empty slug as create_project_type writes it, and the folder must sit
+    directly in ``root``.
+    """
+    if not name or name != _slugify(name):
+        return None
+    resolved_root = root.resolve()
+    candidate = (resolved_root / name).resolve()
+    if candidate.parent != resolved_root:
+        return None
+    return candidate
+
+
 def _read_type_meta(type_dir: Path) -> dict:
     """Read README.md frontmatter from a type directory."""
     readme = type_dir / "README.md"
@@ -75,8 +90,15 @@ def list_project_types() -> list[dict]:
 
 
 def get_project_type(name: str) -> Optional[dict]:
-    """Get project type details. Checks user directory first, then built-ins."""
-    user_dir = _get_user_types_root() / name
+    """Get project type details. Checks user directory first, then built-ins.
+
+    Returns None for a name that is not a type slug.
+    """
+    user_dir = _type_dir(_get_user_types_root(), name)
+    builtin_dir = _type_dir(_BUILTIN_TYPES_ROOT, name)
+    if user_dir is None or builtin_dir is None:
+        return None
+
     if user_dir.is_dir():
         meta = _read_type_meta(user_dir)
         readme = user_dir / "README.md"
@@ -87,7 +109,6 @@ def get_project_type(name: str) -> Optional[dict]:
             "readme": readme.read_text(encoding="utf-8") if readme.exists() else "",
         }
 
-    builtin_dir = _BUILTIN_TYPES_ROOT / name
     if builtin_dir.is_dir():
         meta = _read_type_meta(builtin_dir)
         readme = builtin_dir / "README.md"
@@ -161,15 +182,20 @@ def delete_project_type(name: str) -> dict:
 
     Deletes the custom folder first, so a custom type that overrides a built-in
     of the same name can be removed; the built-in then becomes active again.
-    Refuses only when there is no custom folder and the name is a built-in.
+    Refuses only when there is no custom folder and the name is a built-in. A name that is
+    not a type slug is refused before anything is touched.
     """
-    user_dir = _get_user_types_root() / name
-    if user_dir.exists():
+    user_dir = _type_dir(_get_user_types_root(), name)
+    builtin_dir = _type_dir(_BUILTIN_TYPES_ROOT, name)
+    if user_dir is None or builtin_dir is None:
+        return {"error": f"Invalid project type name '{name}' — use the type's slug, e.g. 'hr-onboarding'"}
+
+    if user_dir.is_dir():
         shutil.rmtree(user_dir)
-        restored_builtin = (_BUILTIN_TYPES_ROOT / name).is_dir()
+        restored_builtin = builtin_dir.is_dir()
         return {"deleted": True, "name": name, "restored_builtin": restored_builtin}
 
-    if (_BUILTIN_TYPES_ROOT / name).is_dir():
+    if builtin_dir.is_dir():
         return {"error": f"Cannot delete built-in type '{name}' — only custom types can be removed"}
 
     return {"error": f"Custom type '{name}' not found"}

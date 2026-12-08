@@ -675,8 +675,11 @@ def tool_create_project_type(
 def tool_delete_project_type(type_name: str) -> dict:
     """Delete a custom project type.
 
-    Built-in types shipped with the plugin cannot be deleted.
-    Returns {"deleted": True, "name": ...} on success or {"error": ...} on failure.
+    type_name: the type's slug as listed by tool_list_project_types (e.g. "hr-onboarding").
+    A custom type that overrides a built-in of the same name can be deleted; the built-in is
+    then active again. A built-in without a custom override cannot be deleted.
+    Returns {"deleted": True, "name": ..., "restored_builtin": bool} on success or
+    {"error": ...} on failure.
     """
     return delete_project_type(type_name)
 
