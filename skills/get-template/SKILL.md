@@ -23,9 +23,14 @@ Call `tool_list_project_types()` first — returns every available type (built-i
 one created via `/project-hub:type-creator`), each with `name`, `label`, `description`, `source`.
 Keep this list around; Step 3 needs it too.
 
-If argument provided: use it directly as the project type.
+If argument provided: match it against that list, never pass it on unchanged — the tools accept
+only a type's slug (its `name`):
+1. an entry whose `name` equals the argument exactly → use that `name`
+2. otherwise an entry whose `name` or `label` matches it case-insensitively (e.g. "Consulting"
+   → `consulting`) → use that entry's `name`
+3. no match → say "Typ '{argument}' nicht gefunden." and continue with the selection below
 
-If not: use `AskUserQuestion` with options built from the list above (value = `name`, display =
+If no argument (or no match): use `AskUserQuestion` with options built from the list above (value = `name`, display =
 `label`, hint = `description`) — this makes custom types selectable too, not just the built-ins.
 
 ### 2. Load Template

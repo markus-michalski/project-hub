@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 import re
 import shutil
 from pathlib import Path
@@ -32,16 +33,21 @@ def _slugify(name: str) -> str:
 def _type_dir(root: Path, name: str) -> Optional[Path]:
     """Return the folder of type ``name`` directly below ``root``, or None if the name is invalid.
 
-    A valid name is a non-empty slug as create_project_type writes it, and the folder must sit
-    directly in ``root``.
+    A valid name is a non-empty slug as create_project_type writes it. A slug holds no path
+    separator and is never "." or "..", so the folder always sits directly in ``root``. A type
+    folder the user linked in from elsewhere is followed when reading.
     """
     if not name or name != _slugify(name):
         return None
-    resolved_root = root.resolve()
-    candidate = (resolved_root / name).resolve()
-    if candidate.parent != resolved_root:
-        return None
-    return candidate
+    return root / name
+
+
+def _is_link(path: Path) -> bool:
+    """True for a symlink, and on Windows also for a directory junction."""
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
+    return bool(isjunction(path)) if isjunction else False
 
 
 def _read_type_meta(type_dir: Path) -> dict:
@@ -183,12 +189,21 @@ def delete_project_type(name: str) -> dict:
     Deletes the custom folder first, so a custom type that overrides a built-in
     of the same name can be removed; the built-in then becomes active again.
     Refuses only when there is no custom folder and the name is a built-in. A name that is
-    not a type slug is refused before anything is touched.
+    not a type slug is refused before anything is touched. A type folder the user linked in
+    from elsewhere loses only the link; the folder it points to stays.
     """
     user_dir = _type_dir(_get_user_types_root(), name)
     builtin_dir = _type_dir(_BUILTIN_TYPES_ROOT, name)
     if user_dir is None or builtin_dir is None:
         return {"error": f"Invalid project type name '{name}' — use the type's slug, e.g. 'hr-onboarding'"}
+
+    if _is_link(user_dir):
+        if user_dir.is_symlink():
+            user_dir.unlink()
+        else:
+            os.rmdir(user_dir)  # removes a junction, never its target
+        restored_builtin = builtin_dir.is_dir()
+        return {"deleted": True, "name": name, "restored_builtin": restored_builtin}
 
     if user_dir.is_dir():
         shutil.rmtree(user_dir)

@@ -205,6 +205,9 @@ Use `AskUserQuestion`:
 **7c. Delete a custom type**
 
 - Ask user: "Welchen Typ möchtest du löschen?" (free text)
+- Match the answer against the 7a list: an exact `name` first, otherwise a case-insensitive match
+  on `name` or `label` (e.g. "HR Onboarding" → `hr-onboarding`). Use the matched `name` as
+  `{name}` below; without a match, use the answer as typed.
 - Check: call `tool_get_project_type(name)`. This response is also wrapped, `{"result": ... | null}`
   — read `response["result"]` (which is itself `None` for a nonexistent type, not the string
   `"null"` or a missing key).

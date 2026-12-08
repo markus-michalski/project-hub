@@ -311,19 +311,29 @@ def test_folder_whose_name_is_not_a_slug_is_neither_read_nor_deleted(type_dirs):
     assert folder.is_dir()
 
 
-def test_type_folder_linked_from_outside_is_not_deleted(type_dirs, tmp_path):
+def test_linked_type_folder_is_read_and_delete_removes_only_the_link(type_dirs, tmp_path):
     _, user = type_dirs
     target = tmp_path / "outside"
     target.mkdir()
-    (target / "README.md").write_text("---\nname: linked\n---\n", encoding="utf-8")
+    (target / "README.md").write_text("---\nname: linked\nlabel: Linked\n---\n", encoding="utf-8")
+    (target / "template.md").write_text("---\nproject_type: linked\n---\n", encoding="utf-8")
     try:
         (user / "linked").symlink_to(target, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("creating symlinks is not allowed here")
 
-    assert get_project_type("linked") is None
-    assert "error" in delete_project_type("linked")
+    found = get_project_type("linked")
+    assert found is not None
+    assert found["source"] == "custom"
+    assert get_project_template("linked")["template_content"] == "---\nproject_type: linked\n---\n"
+
+    result = delete_project_type("linked")
+
+    assert result["deleted"] is True
+    assert not (user / "linked").exists()
+    assert not (user / "linked").is_symlink()
     assert (target / "README.md").is_file()
+    assert (target / "template.md").is_file()
 
 
 # ---------------------------------------------------------------------------
