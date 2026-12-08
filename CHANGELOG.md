@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Nothing yet
 
+## [2.8.1] - 2026-12-08
+
+### Changed
+- bump the pip-all group across 1 directory with 6 updates (#162)
+
 ## [2.8.0] - 2026-12-08
 
 ### Added
@@ -292,7 +297,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MIT License
 - Comprehensive README with installation instructions
 
-[Unreleased]: https://github.com/markus-michalski/project-hub/compare/v2.8.0...HEAD
+[Unreleased]: https://github.com/markus-michalski/project-hub/compare/v2.8.1...HEAD
 [1.0.0]: https://github.com/markus-michalski/claude-agents-project-management/releases/tag/v1.0.0
 [1.1.0]: https://github.com/markus-michalski/project-hub/releases/tag/v1.1.0
 [1.3.0]: https://github.com/markus-michalski/project-hub/releases/tag/v1.3.0
@@ -316,3 +321,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 [2.7.0]: https://github.com/markus-michalski/project-hub/releases/tag/v2.7.0
 [2.7.1]: https://github.com/markus-michalski/project-hub/releases/tag/v2.7.1
 [2.8.0]: https://github.com/markus-michalski/project-hub/releases/tag/v2.8.0
+[2.8.1]: https://github.com/markus-michalski/project-hub/releases/tag/v2.8.1
