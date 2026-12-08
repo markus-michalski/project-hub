@@ -1,6 +1,8 @@
 """Tests for custom project type management."""
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -8,6 +10,7 @@ from tools.project_types import (
     create_project_from_template,
     create_project_type,
     delete_project_type,
+    get_project_template,
     get_project_type,
     list_project_types,
 )
@@ -216,6 +219,7 @@ def test_delete_custom_type(type_dirs):
     result = delete_project_type("my-type")
 
     assert result["deleted"] is True
+    assert result["restored_builtin"] is False
     assert not (user / "my-type").exists()
 
 
@@ -232,6 +236,234 @@ def test_delete_builtin_returns_error(type_dirs):
 def test_delete_nonexistent_returns_error(type_dirs):
     result = delete_project_type("does-not-exist")
     assert "error" in result
+
+
+def test_delete_override_removes_custom_and_restores_builtin(type_dirs):
+    builtin, user = type_dirs
+    _make_type(builtin, "consulting", "Consulting")
+    _make_type(user, "consulting", "Consulting")
+
+    result = delete_project_type("consulting")
+
+    assert result["deleted"] is True
+    assert result["restored_builtin"] is True
+    assert not (user / "consulting").exists()
+    assert (builtin / "consulting").exists()
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "../sibling", "my-type/..", "My Type", "UPPER"])
+def test_delete_rejects_names_that_are_not_type_slugs(type_dirs, name):
+    builtin, user = type_dirs
+    sibling = user.parent / "sibling"
+    sibling.mkdir()
+    _make_type(user, "my-type", "My Type")
+
+    result = delete_project_type(name)
+
+    assert "error" in result
+    assert sibling.is_dir()
+    assert (user / "my-type").is_dir()
+    assert user.is_dir()
+
+
+def test_delete_rejects_absolute_path(type_dirs, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+
+    result = delete_project_type(str(target))
+
+    assert "error" in result
+    assert target.is_dir()
+
+
+def test_delete_plain_file_in_types_folder_is_not_found(type_dirs):
+    _, user = type_dirs
+    (user / "stray").write_text("not a type", encoding="utf-8")
+
+    result = delete_project_type("stray")
+
+    assert "error" in result
+    assert (user / "stray").is_file()
+
+
+@pytest.mark.parametrize("name", ["", "..", "../sibling", "My Type"])
+def test_get_returns_none_for_names_that_are_not_type_slugs(type_dirs, name):
+    _, user = type_dirs
+    sibling = user.parent / "sibling"
+    sibling.mkdir()
+    (sibling / "README.md").write_text("---\nname: sibling\n---\n", encoding="utf-8")
+
+    assert get_project_type(name) is None
+
+
+def test_get_returns_none_for_absolute_path(type_dirs, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "README.md").write_text("---\nname: elsewhere\n---\n", encoding="utf-8")
+
+    assert get_project_type(str(target)) is None
+
+
+def test_folder_whose_name_is_not_a_slug_is_neither_read_nor_deleted(type_dirs):
+    _, user = type_dirs
+    folder = _make_type(user, "My_Type", "My Type")
+
+    assert get_project_type("My_Type") is None
+    assert "error" in delete_project_type("My_Type")
+    assert folder.is_dir()
+
+
+def test_linked_type_folder_is_read_and_delete_removes_only_the_link(type_dirs, tmp_path):
+    _, user = type_dirs
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "README.md").write_text("---\nname: linked\nlabel: Linked\n---\n", encoding="utf-8")
+    (target / "template.md").write_text("---\nproject_type: linked\n---\n", encoding="utf-8")
+    try:
+        (user / "linked").symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not allowed here")
+
+    found = get_project_type("linked")
+    assert found is not None
+    assert found["source"] == "custom"
+    assert get_project_template("linked")["template_content"] == "---\nproject_type: linked\n---\n"
+
+    result = delete_project_type("linked")
+
+    assert result["deleted"] is True
+    assert not (user / "linked").exists()
+    assert not (user / "linked").is_symlink()
+    assert (target / "README.md").is_file()
+    assert (target / "template.md").is_file()
+
+
+def test_junction_type_folder_loses_only_the_junction(type_dirs, monkeypatch):
+    """A Windows junction is detected from its reparse tag, which every Python version reports."""
+    import stat
+    import types
+
+    import tools.project_types as pt
+
+    _, user = type_dirs
+    junction = user / "joined"
+    junction.mkdir()
+    (junction / "README.md").write_text("---\nname: joined\n---\n", encoding="utf-8")
+
+    real_lstat = pt._lstat
+
+    def fake_lstat(path):
+        if Path(path) == junction:
+            return types.SimpleNamespace(st_mode=stat.S_IFDIR, st_reparse_tag=pt._IO_REPARSE_TAG_MOUNT_POINT)
+        return real_lstat(path)
+
+    removed: list = []
+    monkeypatch.setattr(pt, "_lstat", fake_lstat)
+    monkeypatch.setattr(pt.os, "rmdir", lambda p: removed.append(Path(p)))
+    monkeypatch.setattr(pt.shutil, "rmtree", lambda *a, **k: pytest.fail("rmtree must not run on a junction"))
+
+    result = delete_project_type("joined")
+
+    assert result["deleted"] is True
+    assert removed == [junction]
+    assert (junction / "README.md").is_file()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_real_junction_type_folder_loses_only_the_junction(type_dirs, tmp_path):
+    import _winapi  # type: ignore[import-not-found]
+
+    _, user = type_dirs
+    target = tmp_path / "junction-target"
+    target.mkdir()
+    (target / "README.md").write_text("---\nname: joined\n---\n", encoding="utf-8")
+    _winapi.CreateJunction(str(target), str(user / "joined"))
+
+    assert get_project_type("joined") is not None
+
+    result = delete_project_type("joined")
+
+    assert result["deleted"] is True
+    assert not os.path.lexists(user / "joined")
+    assert (target / "README.md").is_file()
+
+
+def test_link_to_a_file_is_not_a_type(type_dirs, tmp_path):
+    _, user = type_dirs
+    target = tmp_path / "some-file.txt"
+    target.write_text("data", encoding="utf-8")
+    try:
+        (user / "file-link").symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not allowed here")
+
+    result = delete_project_type("file-link")
+
+    assert "error" in result
+    assert (user / "file-link").is_symlink()
+    assert target.is_file()
+
+
+def test_dangling_link_is_not_a_type(type_dirs, tmp_path):
+    _, user = type_dirs
+    try:
+        (user / "gone").symlink_to(tmp_path / "does-not-exist", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not allowed here")
+
+    result = delete_project_type("gone")
+
+    assert "error" in result
+    assert (user / "gone").is_symlink()
+
+
+# ---------------------------------------------------------------------------
+# get_project_template
+# ---------------------------------------------------------------------------
+
+def _write_template(parent: Path, name: str, body: str) -> Path:
+    d = parent / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "template.md").write_text(body, encoding="utf-8")
+    return d
+
+
+def test_template_of_custom_type(type_dirs):
+    builtin, user = type_dirs
+    _write_template(builtin, "generic", "---\nproject_type: generic\n---\n")
+    _write_template(user, "my-type", "---\nproject_type: my-type\ncustom: yes\n---\n")
+
+    result = get_project_template("my-type")
+
+    assert result["project_type"] == "my-type"
+    assert "custom: yes" in result["template_content"]
+
+
+@pytest.mark.parametrize("name", ["", "..", "../outside", "My Type"])
+def test_template_name_that_is_not_a_slug_gets_the_unchanged_generic_template(type_dirs, name):
+    builtin, user = type_dirs
+    _write_template(builtin, "generic", "---\nproject_type: generic\n---\n")
+    _write_template(user.parent, "outside", "OUTSIDE CONTENT")
+    _write_template(user.parent, "", "PARENT CONTENT")
+
+    result = get_project_template(name)
+
+    assert result["project_type"] == "generic"
+    assert result.get("fallback") is True
+    assert "OUTSIDE CONTENT" not in result["template_content"]
+    assert "PARENT CONTENT" not in result["template_content"]
+    assert "project_type: generic" in result["template_content"]
+
+
+def test_template_absolute_path_gets_the_generic_template(type_dirs, tmp_path):
+    builtin, _ = type_dirs
+    _write_template(builtin, "generic", "---\nproject_type: generic\n---\n")
+    target = _write_template(tmp_path, "elsewhere", "ELSEWHERE CONTENT")
+
+    result = get_project_template(str(target))
+
+    assert result.get("fallback") is True
+    assert "ELSEWHERE CONTENT" not in result["template_content"]
 
 
 def test_create_project_from_template_duplicate_name_returns_structured_error(tmp_path, monkeypatch):

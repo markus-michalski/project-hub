@@ -59,6 +59,35 @@ def test_import_reason_reaches_the_client(tmp_path):
     assert "File not found" in str(excinfo.value)
 
 
+def test_database_locked_reaches_the_client(monkeypatch):
+    import sqlite3
+
+    def locked_get_session():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(_server(), "get_session", locked_get_session)
+
+    with pytest.raises(ToolError) as excinfo:
+        _call("tool_get_session", {})
+
+    assert not isinstance(excinfo.value, UnexpectedToolError)
+    assert "database is locked" in str(excinfo.value)
+
+
+def test_other_sqlite_errors_stay_hidden(monkeypatch):
+    import sqlite3
+
+    def broken_get_session():
+        raise sqlite3.OperationalError("no such table: internal_detail")
+
+    monkeypatch.setattr(_server(), "get_session", broken_get_session)
+
+    with pytest.raises(UnexpectedToolError) as excinfo:
+        _call("tool_get_session", {})
+
+    assert "internal_detail" not in str(excinfo.value)
+
+
 def test_other_exceptions_stay_hidden(monkeypatch):
     def crashing_get_session():
         raise RuntimeError("internal detail that must not leak")

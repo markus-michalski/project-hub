@@ -205,12 +205,19 @@ Use `AskUserQuestion`:
 **7c. Delete a custom type**
 
 - Ask user: "Welchen Typ möchtest du löschen?" (free text)
+- Match the answer against the 7a list: an exact `name` first, otherwise a case-insensitive match
+  on `name` or `label` (e.g. "HR Onboarding" → `hr-onboarding`). Use the matched `name` as
+  `{name}` below; without a match, use the answer as typed.
 - Check: call `tool_get_project_type(name)`. This response is also wrapped, `{"result": ... | null}`
   — read `response["result"]` (which is itself `None` for a nonexistent type, not the string
   `"null"` or a missing key).
-  - `response["result"]` is `None` (no type with that name exists at all) → show "Typ '{name}'
-    nicht gefunden." and re-ask "Welchen Typ möchtest du löschen?" (loop back to the start of
-    7c's free-text prompt, not the 7b menu). Do **not** proceed to the confirmation dialog and do
+  - `response["result"]` is `None` (no type with that name exists, or the name is not a slug) →
+    show "Typ '{name}' nicht gefunden." If the 7a table lists a custom type of exactly that name
+    and it is not a slug (lowercase letters, digits and hyphens, e.g. `hr-onboarding`), add:
+    "Der Ordner dieses Typs heißt nicht wie ein Slug. Benenne ihn unter
+    `~/.project-hub/project-types/` in einen Slug um (z. B. `hr-onboarding`), dann kann er
+    gelesen und gelöscht werden." Then re-ask "Welchen Typ möchtest du löschen?" (loop back to
+    the start of 7c's free-text prompt, not the 7b menu). Do **not** proceed to the confirmation dialog and do
     **not** call `tool_delete_project_type` — there is nothing to delete.
   - `response["result"]` is a dict with `source == "built-in"` → show error "Built-in Typen können
     nicht gelöscht werden" and re-ask "Welchen Typ möchtest du löschen?" (loop back to the start
@@ -219,8 +226,13 @@ Use `AskUserQuestion`:
 - Confirm deletion: "Typ '{name}' wirklich löschen? Diese Aktion kann nicht rückgängig gemacht werden."
   - Use `AskUserQuestion`: **Ja, löschen** / **Abbrechen**
 - Call `tool_delete_project_type(name)` — **unlike the two calls above, this response is NOT
-  wrapped** — the return value itself is directly `{"deleted": true, "name": ...}` or
-  `{"error": ...}`, not `{"result": {...}}`. Confirm the result to the user accordingly.
+  wrapped** — the return value itself is directly
+  `{"deleted": true, "name": ..., "restored_builtin": true|false}` or `{"error": ...}`, not
+  `{"result": {...}}`. Confirm the result to the user accordingly:
+  - `restored_builtin` is `true` → "Typ '{name}' gelöscht. Der eingebaute Typ '{name}' ist
+    wieder aktiv."
+  - `restored_builtin` is `false` → "Typ '{name}' gelöscht."
+  - `error` → show the error text.
 - Either way (deleted or cancelled at the Ja/Abbrechen step), continue to Step 8 afterward — same
   as the normal setting-change path.
 

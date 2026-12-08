@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import datetime
+import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Optional
 
@@ -27,6 +29,43 @@ def _slugify(name: str) -> str:
     slug = re.sub(r"[^\w\s-]", "", slug)
     slug = re.sub(r"[\s_-]+", "-", slug)
     return slug.strip("-")
+
+
+def _type_dir(root: Path, name: str) -> Optional[Path]:
+    """Return the folder of type ``name`` directly below ``root``, or None if the name is invalid.
+
+    A valid name is a non-empty slug as create_project_type writes it. A slug holds no path
+    separator and is never "." or "..", so the folder always sits directly in ``root``. A type
+    folder the user linked in from elsewhere is followed when reading.
+    """
+    if not name or name != _slugify(name):
+        return None
+    return root / name
+
+
+# Windows reparse tag of a directory junction; the stat module defines it only on Windows.
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def _lstat(path: Path) -> os.stat_result:
+    return os.lstat(path)
+
+
+def _link_kind(path: Path) -> Optional[str]:
+    """Return "symlink", "junction" (Windows directory junction) or None for anything else.
+
+    A junction is recognised by its reparse tag, which os.lstat reports on every supported
+    Python version (os.path.isjunction exists only from 3.12).
+    """
+    try:
+        st = _lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return "symlink"
+    if getattr(st, "st_reparse_tag", None) == _IO_REPARSE_TAG_MOUNT_POINT:
+        return "junction"
+    return None
 
 
 def _read_type_meta(type_dir: Path) -> dict:
@@ -75,8 +114,15 @@ def list_project_types() -> list[dict]:
 
 
 def get_project_type(name: str) -> Optional[dict]:
-    """Get project type details. Checks user directory first, then built-ins."""
-    user_dir = _get_user_types_root() / name
+    """Get project type details. Checks user directory first, then built-ins.
+
+    Returns None for a name that is not a type slug.
+    """
+    user_dir = _type_dir(_get_user_types_root(), name)
+    builtin_dir = _type_dir(_BUILTIN_TYPES_ROOT, name)
+    if user_dir is None or builtin_dir is None:
+        return None
+
     if user_dir.is_dir():
         meta = _read_type_meta(user_dir)
         readme = user_dir / "README.md"
@@ -87,7 +133,6 @@ def get_project_type(name: str) -> Optional[dict]:
             "readme": readme.read_text(encoding="utf-8") if readme.exists() else "",
         }
 
-    builtin_dir = _BUILTIN_TYPES_ROOT / name
     if builtin_dir.is_dir():
         meta = _read_type_meta(builtin_dir)
         readme = builtin_dir / "README.md"
@@ -157,16 +202,37 @@ description: {description}
 
 
 def delete_project_type(name: str) -> dict:
-    """Delete a custom project type. Built-in types cannot be deleted."""
-    if (_BUILTIN_TYPES_ROOT / name).is_dir():
+    """Delete a custom project type.
+
+    Deletes the custom folder first, so a custom type that overrides a built-in
+    of the same name can be removed; the built-in then becomes active again.
+    Refuses only when there is no custom folder and the name is a built-in. A name that is
+    not a type slug is refused before anything is touched. A type folder the user linked in
+    from elsewhere loses only the link; the folder it points to stays.
+    """
+    user_dir = _type_dir(_get_user_types_root(), name)
+    builtin_dir = _type_dir(_BUILTIN_TYPES_ROOT, name)
+    if user_dir is None or builtin_dir is None:
+        return {"error": f"Invalid project type name '{name}' — use the type's slug, e.g. 'hr-onboarding'"}
+
+    link_kind = _link_kind(user_dir)
+    if link_kind is not None and user_dir.is_dir():
+        if link_kind == "symlink":
+            user_dir.unlink()
+        else:
+            os.rmdir(user_dir)  # removes a junction, never its target
+        restored_builtin = builtin_dir.is_dir()
+        return {"deleted": True, "name": name, "restored_builtin": restored_builtin}
+
+    if user_dir.is_dir():
+        shutil.rmtree(user_dir)
+        restored_builtin = builtin_dir.is_dir()
+        return {"deleted": True, "name": name, "restored_builtin": restored_builtin}
+
+    if builtin_dir.is_dir():
         return {"error": f"Cannot delete built-in type '{name}' — only custom types can be removed"}
 
-    user_dir = _get_user_types_root() / name
-    if not user_dir.exists():
-        return {"error": f"Custom type '{name}' not found"}
-
-    shutil.rmtree(user_dir)
-    return {"deleted": True, "name": name}
+    return {"error": f"Custom type '{name}' not found"}
 
 
 # ---------------------------------------------------------------------------
@@ -186,11 +252,15 @@ def get_project_template(project_type: str) -> dict:
     """Return the template markdown for a project type.
 
     Checks user-defined types first, then built-ins.
-    Falls back to the generic template when no specific template exists.
+    Falls back to the generic template when no specific template exists. A name that is not
+    a type slug gets the generic template unchanged.
     """
     for root in [_get_user_types_root(), _BUILTIN_TYPES_ROOT]:
-        template_file = root / project_type / "template.md"
-        if template_file.exists():
+        type_dir = _type_dir(root, project_type)
+        if type_dir is None:
+            continue
+        template_file = type_dir / "template.md"
+        if template_file.is_file():
             return {
                 "project_type": project_type,
                 "template_content": template_file.read_text(encoding="utf-8"),
@@ -199,7 +269,10 @@ def get_project_template(project_type: str) -> dict:
     generic_template = _BUILTIN_TYPES_ROOT / "generic" / "template.md"
     if generic_template.exists():
         content = generic_template.read_text(encoding="utf-8")
-        content = re.sub(r"(?m)^project_type:\s*generic\s*$", f"project_type: {project_type}", content, count=1)
+        if _type_dir(_BUILTIN_TYPES_ROOT, project_type) is not None:
+            content = re.sub(
+                r"(?m)^project_type:\s*generic\s*$", f"project_type: {project_type}", content, count=1
+            )
         return {
             "project_type": "generic",
             "template_content": content,

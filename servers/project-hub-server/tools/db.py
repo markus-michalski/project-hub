@@ -33,36 +33,56 @@ def get_connection() -> sqlite3.Connection:
     # Longer timeout on network paths to survive transient SQLITE_BUSY spikes
     timeout = 30.0 if _is_network_path(db_path) else 5.0
     conn = sqlite3.connect(db_path, timeout=timeout)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+    except BaseException:
+        # A setup failure (often "database is locked" on the WAL pragma) must not leave the
+        # handle open: the caller retries, and an open handle can keep the file locked.
+        conn.close()
+        raise
     return conn
+
+
+def _connect_with_retry() -> sqlite3.Connection:
+    """Open a connection, retrying only while SQLITE_BUSY blocks the setup.
+
+    The retry wraps connection setup alone (get_connection does sqlite3.connect
+    plus the WAL and foreign-keys pragmas). A lock encountered while the caller
+    runs its query must not be retried — the context body may already have
+    written — so it is left to propagate from the with-block unchanged.
+    """
+    last_exc: sqlite3.OperationalError | None = None
+    for attempt in range(_BUSY_RETRY_COUNT):
+        try:
+            return get_connection()
+        except sqlite3.OperationalError as exc:
+            if "database is locked" not in str(exc).lower():
+                raise
+            last_exc = exc
+            if attempt < _BUSY_RETRY_COUNT - 1:
+                print(
+                    f"[project-hub] DB locked (attempt {attempt + 1}/{_BUSY_RETRY_COUNT}), retrying…",
+                    file=sys.stderr,
+                )
+                time.sleep(_BUSY_RETRY_DELAY * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
 
 
 @contextmanager
 def db_connection() -> Generator[sqlite3.Connection, None, None]:
-    """Context manager with automatic retry on SQLITE_BUSY (network shares)."""
-    last_exc: Exception | None = None
-    for attempt in range(_BUSY_RETRY_COUNT):
-        try:
-            conn = get_connection()
-            try:
-                yield conn
-            finally:
-                conn.close()
-            return
-        except sqlite3.OperationalError as exc:
-            if "database is locked" in str(exc).lower():
-                last_exc = exc
-                if attempt < _BUSY_RETRY_COUNT - 1:
-                    print(
-                        f"[project-hub] DB locked (attempt {attempt + 1}/{_BUSY_RETRY_COUNT}), retrying…",
-                        file=sys.stderr,
-                    )
-                    time.sleep(_BUSY_RETRY_DELAY * (attempt + 1))
-            else:
-                raise
-    raise last_exc  # type: ignore[misc]
+    """Context manager with automatic retry on SQLITE_BUSY during setup.
+
+    Only the connection setup is retried. An error raised inside the with-body
+    (including "database is locked") propagates to the caller unchanged.
+    """
+    conn = _connect_with_retry()
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:

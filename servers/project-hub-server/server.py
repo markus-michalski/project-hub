@@ -7,6 +7,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import sqlite3
 from typing import Any, Callable, TypeVar, cast
 
 from mcp.server.mcpserver import MCPServer
@@ -64,8 +65,9 @@ mcp = MCPServer("project-hub-mcp")
 # MCPServer passes only a ToolError's message to the client; any other exception counts
 # as a crash and the model sees nothing but "Error executing tool <name>". The tools raise
 # ValueError/OSError on purpose, with reasons the skills act on (file not found, attachment
-# still present, file left on disk), so those two become a ToolError with the same text.
-# Every other exception stays hidden (project-hub#165).
+# still present, file left on disk), so those two become a ToolError with the same text, and
+# so does sqlite3's "database is locked" (project-hub#169). Every other exception stays
+# hidden (project-hub#165).
 _ANTICIPATED_ERRORS = (ValueError, OSError)
 
 # The SDK logs a ToolError at INFO without a traceback. A real bug that happens to raise
@@ -97,6 +99,13 @@ def _tool(annotations: ToolAnnotations | None = None) -> Callable[[_F], _F]:
             try:
                 return fn(*args, **kwargs)
             except _ANTICIPATED_ERRORS as exc:
+                _log.info("%s refused: %s", fn.__name__, exc, exc_info=True)
+                raise ToolError(str(exc)) from exc
+            except sqlite3.OperationalError as exc:
+                # A lock held by another process is a reason the user can act on (close the
+                # other session, wait for the sync client). Other SQLite errors stay hidden.
+                if "database is locked" not in str(exc).lower():
+                    raise
                 _log.info("%s refused: %s", fn.__name__, exc, exc_info=True)
                 raise ToolError(str(exc)) from exc
 
@@ -646,9 +655,10 @@ def tool_list_project_types() -> list[dict]:
 def tool_get_project_type(type_name: str) -> dict | None:
     """Get project type details by name.
 
+    type_name: the type's slug as listed by tool_list_project_types (e.g. "hr-onboarding").
     Checks user-defined types in ~/.project-hub/project-types/ first,
     then falls back to built-in types shipped with the plugin.
-    Returns readme content plus metadata, or None if not found.
+    Returns readme content plus metadata, or None if not found or not a slug.
     """
     return get_project_type(type_name)
 
@@ -675,8 +685,11 @@ def tool_create_project_type(
 def tool_delete_project_type(type_name: str) -> dict:
     """Delete a custom project type.
 
-    Built-in types shipped with the plugin cannot be deleted.
-    Returns {"deleted": True, "name": ...} on success or {"error": ...} on failure.
+    type_name: the type's slug as listed by tool_list_project_types (e.g. "hr-onboarding").
+    A custom type that overrides a built-in of the same name can be deleted; the built-in is
+    then active again. A built-in without a custom override cannot be deleted.
+    Returns {"deleted": True, "name": ..., "restored_builtin": bool} on success or
+    {"error": ...} on failure.
     """
     return delete_project_type(type_name)
 
@@ -689,7 +702,9 @@ def tool_get_project_template(project_type: str = "generic") -> dict:
     Users can copy it, fill it in outside the chat, then import it via
     tool_create_project_from_template.
 
-    Falls back to the generic template when no type-specific template exists.
+    project_type: the type's slug as listed by tool_list_project_types (e.g. "hr-onboarding").
+    Falls back to the generic template when no type-specific template exists or the name
+    is not a slug.
     Returns {"project_type": ..., "template_content": ..., "fallback"?: true}.
     """
     return get_project_template(project_type)
