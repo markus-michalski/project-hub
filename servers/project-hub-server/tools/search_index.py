@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .db import db_connection
+from .ocr_format import strip_ocr_header
 
 FTS_TABLE = "search_index"
 
@@ -252,6 +253,10 @@ def _attachment_texts(attachments_json: str) -> list[tuple[str, str, str]]:
             text = Path(text_path).read_text(encoding="utf-8", errors="replace")
         except (OSError, ValueError):
             continue
+        if status == "ocr":
+            # Index only the recognised text; the generated header's boilerplate would make
+            # every OCR'd image a hit for words like "verified" or "image".
+            text = strip_ocr_header(text)
         name = att.get("name") or Path(text_path).name
         out.append((name, text, status))
     return out

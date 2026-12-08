@@ -105,6 +105,24 @@ def test_extract_ocr_text_none_when_no_text():
     assert _extract_ocr_text(None) == ""
 
 
+def test_extract_ocr_text_drops_lines_without_a_score():
+    # A scores tuple shorter than txts: lines without a known confidence are dropped,
+    # never kept and never an IndexError.
+    result = _FakeResult(txts=("Erste Zeile", "ohne Score", "auch ohne"), scores=(0.95,))
+    assert _extract_ocr_text(result) == "Erste Zeile"
+
+
+def test_extract_ocr_text_skips_non_string_lines():
+    result = _FakeResult(txts=(None, 42, "Rechnung"), scores=(0.95, 0.95, 0.95))
+    assert _extract_ocr_text(result) == "Rechnung"
+
+
+def test_is_cjk_only_counts_umlaut_letters_as_latin():
+    # A line with CJK and only non-ASCII Latin letters (umlauts) is real content.
+    assert _is_cjk_only("图ü") is False
+    assert _is_cjk_only("图ß") is False
+
+
 # --- opt-in gating ----------------------------------------------------------
 
 def test_image_stays_image_when_ocr_disabled(project, note, tmp_path, monkeypatch):
@@ -201,6 +219,28 @@ def test_ocr_degrades_when_engine_raises_at_inference(project, note, tmp_path, m
     assert "WARNING" in capsys.readouterr().err
 
 
+def test_ocr_degrades_when_result_parsing_raises(project, note, tmp_path, monkeypatch, capsys):
+    # A result whose parsing raises must degrade to `image`, never fail the attach.
+    class _BadResult:
+        @property
+        def txts(self):
+            raise RuntimeError("simulated malformed RapidOCR result")
+
+    class _BadEngine:
+        def __call__(self, *a, **k):
+            return _BadResult()
+
+    _enable_ocr(monkeypatch, _BadEngine())
+
+    img = _png(tmp_path)
+    result = attach_file(note["id"], str(img), home_override=_HOME)
+
+    assert result["text_status"] == "image"
+    assert result["text_path"] is None
+    assert Path(result["path"]).exists()
+    assert "WARNING" in capsys.readouterr().err
+
+
 def test_get_ocr_engine_returns_none_when_rapidocr_not_importable(monkeypatch):
     # The explicit acceptance test: rapidocr missing/broken must yield None, not raise.
     monkeypatch.setattr(attachments_module, "_ocr_engine", None)
@@ -276,6 +316,56 @@ def test_reextract_ocrs_image_when_enabled(project, note, tmp_path, monkeypatch)
     assert stored["text_status"] == "ocr"
     assert stored["text_path"].endswith("screenshot.png.ocr.md")
     assert Path(stored["text_path"]).exists()
+
+
+def test_reextract_never_deletes_foreign_file_in_ocr_slot_of_image(project, note, tmp_path, monkeypatch):
+    # An `image` entry never had a plugin-generated .ocr.md, so a file sitting in that slot
+    # belongs to someone else: reextract must skip the entry and leave the file untouched.
+    monkeypatch.setattr(attachments_module, "is_ocr_enabled", lambda: False)
+    img = _png(tmp_path)
+    result = attach_file(note["id"], str(img), home_override=_HOME)
+    foreign = Path(result["path"]).with_name("screenshot.png.ocr.md")
+    foreign.write_text("IMPORTANT USER DATA", encoding="utf-8")
+
+    engine = _FakeEngine(txts=("ocr output",), scores=(0.95,))
+    _enable_ocr(monkeypatch, engine)
+
+    report = reextract_attachments(dry_run=False, project_id=project["id"])
+
+    assert foreign.read_text(encoding="utf-8") == "IMPORTANT USER DATA"
+    assert any(r["name"] == "screenshot.png" for r in report["skipped"])
+    assert not any(r["name"] == "screenshot.png" for r in report["regenerated"])
+    assert list_attachments(note["id"])[0]["text_status"] == "image"
+    assert engine.calls == []
+
+
+def test_reextract_never_deletes_foreign_file_in_ocr_slot_of_legacy_entry(
+    project, note, tmp_path, monkeypatch
+):
+    # A legacy entry (no text_status) predates OCR, so its .ocr.md slot was never generated
+    # by the plugin either.
+    import json
+
+    from tools.db import db_connection
+
+    monkeypatch.setattr(attachments_module, "is_ocr_enabled", lambda: False)
+    img = _png(tmp_path)
+    result = attach_file(note["id"], str(img), home_override=_HOME)
+    legacy = [{"name": result["name"], "path": result["path"], "size": result["size"]}]
+    with db_connection() as conn:
+        with conn:
+            conn.execute(
+                "UPDATE notes SET attachments = ? WHERE id = ?", (json.dumps(legacy), note["id"])
+            )
+    foreign = Path(result["path"]).with_name("screenshot.png.ocr.md")
+    foreign.write_text("IMPORTANT USER DATA", encoding="utf-8")
+
+    _enable_ocr(monkeypatch, _FakeEngine(txts=("ocr output",), scores=(0.95,)))
+
+    report = reextract_attachments(dry_run=False, project_id=project["id"])
+
+    assert foreign.read_text(encoding="utf-8") == "IMPORTANT USER DATA"
+    assert any(r["name"] == "screenshot.png" for r in report["skipped"])
 
 
 def test_reextract_dry_run_does_not_touch_image(project, note, tmp_path, monkeypatch):

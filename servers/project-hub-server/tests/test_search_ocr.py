@@ -77,6 +77,32 @@ def test_extracted_attachment_is_not_marked_ocr(project, tmp_path):
     assert r["is_ocr"] is False
 
 
+@pytest.mark.fts
+def test_ocr_header_boilerplate_is_not_indexed(project, tmp_path, monkeypatch):
+    # The generated unverified-OCR header must not make every OCR'd image a hit for words
+    # like "verified", "image" or "Maschinell"; only the recognised text is searchable.
+    _enable_ocr(monkeypatch, txts=("Lieferschein Nummer 4711",), scores=(0.96,))
+    note = add_note(project["id"], "Screenshot", "body")
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    attach_file(note["id"], str(img), home_override=_HOME)
+
+    for boilerplate in ("verified", "RapidOCR", "recognition errors", "Maschinell", "ungeprüft"):
+        assert search_notes(boilerplate) == [], boilerplate
+    assert len(search_notes("Lieferschein")) == 1
+
+
+def test_like_fallback_sets_is_ocr_false(project, monkeypatch):
+    # Force the LIKE path regardless of this SQLite build.
+    monkeypatch.setattr("tools.search.index_available", lambda: False)
+    add_note(project["id"], "Budget", "Numbers look good.")
+
+    results = search_notes("Budget")
+
+    assert len(results) == 1
+    assert results[0]["is_ocr"] is False
+
+
 def test_note_hits_carry_is_ocr_false(project):
     # Both the FTS and the LIKE path must always set is_ocr, so skills never KeyError.
     add_note(project["id"], "Budget", "Numbers look good.")
