@@ -5,6 +5,7 @@ import datetime
 import os
 import re
 import shutil
+import stat
 from pathlib import Path
 from typing import Optional
 
@@ -42,12 +43,29 @@ def _type_dir(root: Path, name: str) -> Optional[Path]:
     return root / name
 
 
-def _is_link(path: Path) -> bool:
-    """True for a symlink, and on Windows also for a directory junction."""
-    if path.is_symlink():
-        return True
-    isjunction = getattr(os.path, "isjunction", None)  # Python 3.12+
-    return bool(isjunction(path)) if isjunction else False
+# Windows reparse tag of a directory junction; the stat module defines it only on Windows.
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+
+
+def _lstat(path: Path) -> os.stat_result:
+    return os.lstat(path)
+
+
+def _link_kind(path: Path) -> Optional[str]:
+    """Return "symlink", "junction" (Windows directory junction) or None for anything else.
+
+    A junction is recognised by its reparse tag, which os.lstat reports on every supported
+    Python version (os.path.isjunction exists only from 3.12).
+    """
+    try:
+        st = _lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        return "symlink"
+    if getattr(st, "st_reparse_tag", None) == _IO_REPARSE_TAG_MOUNT_POINT:
+        return "junction"
+    return None
 
 
 def _read_type_meta(type_dir: Path) -> dict:
@@ -197,8 +215,9 @@ def delete_project_type(name: str) -> dict:
     if user_dir is None or builtin_dir is None:
         return {"error": f"Invalid project type name '{name}' — use the type's slug, e.g. 'hr-onboarding'"}
 
-    if _is_link(user_dir):
-        if user_dir.is_symlink():
+    link_kind = _link_kind(user_dir)
+    if link_kind is not None and user_dir.is_dir():
+        if link_kind == "symlink":
             user_dir.unlink()
         else:
             os.rmdir(user_dir)  # removes a junction, never its target

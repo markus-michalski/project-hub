@@ -1,6 +1,8 @@
 """Tests for custom project type management."""
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -334,6 +336,85 @@ def test_linked_type_folder_is_read_and_delete_removes_only_the_link(type_dirs, 
     assert not (user / "linked").is_symlink()
     assert (target / "README.md").is_file()
     assert (target / "template.md").is_file()
+
+
+def test_junction_type_folder_loses_only_the_junction(type_dirs, monkeypatch):
+    """A Windows junction is detected from its reparse tag, which every Python version reports."""
+    import stat
+    import types
+
+    import tools.project_types as pt
+
+    _, user = type_dirs
+    junction = user / "joined"
+    junction.mkdir()
+    (junction / "README.md").write_text("---\nname: joined\n---\n", encoding="utf-8")
+
+    real_lstat = pt._lstat
+
+    def fake_lstat(path):
+        if Path(path) == junction:
+            return types.SimpleNamespace(st_mode=stat.S_IFDIR, st_reparse_tag=pt._IO_REPARSE_TAG_MOUNT_POINT)
+        return real_lstat(path)
+
+    removed: list = []
+    monkeypatch.setattr(pt, "_lstat", fake_lstat)
+    monkeypatch.setattr(pt.os, "rmdir", lambda p: removed.append(Path(p)))
+    monkeypatch.setattr(pt.shutil, "rmtree", lambda *a, **k: pytest.fail("rmtree must not run on a junction"))
+
+    result = delete_project_type("joined")
+
+    assert result["deleted"] is True
+    assert removed == [junction]
+    assert (junction / "README.md").is_file()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_real_junction_type_folder_loses_only_the_junction(type_dirs, tmp_path):
+    import _winapi  # type: ignore[import-not-found]
+
+    _, user = type_dirs
+    target = tmp_path / "junction-target"
+    target.mkdir()
+    (target / "README.md").write_text("---\nname: joined\n---\n", encoding="utf-8")
+    _winapi.CreateJunction(str(target), str(user / "joined"))
+
+    assert get_project_type("joined") is not None
+
+    result = delete_project_type("joined")
+
+    assert result["deleted"] is True
+    assert not os.path.lexists(user / "joined")
+    assert (target / "README.md").is_file()
+
+
+def test_link_to_a_file_is_not_a_type(type_dirs, tmp_path):
+    _, user = type_dirs
+    target = tmp_path / "some-file.txt"
+    target.write_text("data", encoding="utf-8")
+    try:
+        (user / "file-link").symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not allowed here")
+
+    result = delete_project_type("file-link")
+
+    assert "error" in result
+    assert (user / "file-link").is_symlink()
+    assert target.is_file()
+
+
+def test_dangling_link_is_not_a_type(type_dirs, tmp_path):
+    _, user = type_dirs
+    try:
+        (user / "gone").symlink_to(tmp_path / "does-not-exist", target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("creating symlinks is not allowed here")
+
+    result = delete_project_type("gone")
+
+    assert "error" in result
+    assert (user / "gone").is_symlink()
 
 
 # ---------------------------------------------------------------------------
