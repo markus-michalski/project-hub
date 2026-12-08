@@ -157,16 +157,22 @@ description: {description}
 
 
 def delete_project_type(name: str) -> dict:
-    """Delete a custom project type. Built-in types cannot be deleted."""
+    """Delete a custom project type.
+
+    Deletes the custom folder first, so a custom type that overrides a built-in
+    of the same name can be removed; the built-in then becomes active again.
+    Refuses only when there is no custom folder and the name is a built-in.
+    """
+    user_dir = _get_user_types_root() / name
+    if user_dir.exists():
+        shutil.rmtree(user_dir)
+        restored_builtin = (_BUILTIN_TYPES_ROOT / name).is_dir()
+        return {"deleted": True, "name": name, "restored_builtin": restored_builtin}
+
     if (_BUILTIN_TYPES_ROOT / name).is_dir():
         return {"error": f"Cannot delete built-in type '{name}' — only custom types can be removed"}
 
-    user_dir = _get_user_types_root() / name
-    if not user_dir.exists():
-        return {"error": f"Custom type '{name}' not found"}
-
-    shutil.rmtree(user_dir)
-    return {"deleted": True, "name": name}
+    return {"error": f"Custom type '{name}' not found"}
 
 
 # ---------------------------------------------------------------------------

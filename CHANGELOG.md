@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A locked database during a query now reports "database is locked" instead of `RuntimeError: generator didn't stop after throw()`. The five retries apply only while the database is opened (#169)
+- A custom project type that uses the name of a built-in type can now be deleted; the built-in becomes active again and the result reports `restored_builtin: true` (#170)
 
 ### Security
 - Nothing yet

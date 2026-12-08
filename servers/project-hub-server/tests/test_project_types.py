@@ -216,6 +216,7 @@ def test_delete_custom_type(type_dirs):
     result = delete_project_type("my-type")
 
     assert result["deleted"] is True
+    assert result["restored_builtin"] is False
     assert not (user / "my-type").exists()
 
 
@@ -232,6 +233,19 @@ def test_delete_builtin_returns_error(type_dirs):
 def test_delete_nonexistent_returns_error(type_dirs):
     result = delete_project_type("does-not-exist")
     assert "error" in result
+
+
+def test_delete_override_removes_custom_and_restores_builtin(type_dirs):
+    builtin, user = type_dirs
+    _make_type(builtin, "consulting", "Consulting")
+    _make_type(user, "consulting", "Consulting")
+
+    result = delete_project_type("consulting")
+
+    assert result["deleted"] is True
+    assert result["restored_builtin"] is True
+    assert not (user / "consulting").exists()
+    assert (builtin / "consulting").exists()
 
 
 def test_create_project_from_template_duplicate_name_returns_structured_error(tmp_path, monkeypatch):
