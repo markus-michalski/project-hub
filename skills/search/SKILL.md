@@ -4,7 +4,7 @@ description: |
   Search across notes and contacts in the project hub.
   Use when: user wants to find something, says "suche", "finde", "search",
   "wo steht", "wer ist zuständig für", "gibt es eine Notiz über".
-model: claude-sonnet-4-6
+model: inherit
 user-invocable: true
 argument-hint: "<search query>"
 ---

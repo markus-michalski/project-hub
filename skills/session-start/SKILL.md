@@ -10,7 +10,7 @@ description: |
   (3) Context is clearly about starting a client/contact-tracking work session in project-hub.
   Do NOT trigger on bare "start" / "Session starten" — multiple plugins have session-start
   skills; defer if target plugin is unclear.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 ---
 

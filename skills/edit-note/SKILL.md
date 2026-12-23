@@ -4,7 +4,7 @@ description: |
   Edit an existing note in the active project.
   Use when: user wants to correct, update, or extend a saved note,
   says "Notiz bearbeiten", "edit note", "korrigiere Notiz", "update note".
-model: claude-sonnet-4-6
+model: inherit
 user-invocable: true
 argument-hint: "<note-id>"
 ---

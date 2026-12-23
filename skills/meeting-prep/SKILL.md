@@ -9,7 +9,7 @@ description: |
   "Agenda erstellen", "prepare for meeting", "meeting prep", `/project-hub:meeting-prep`.
   Do NOT trigger on a bare "Meeting" mention without explicit prep/agenda intent — could just
   be logging notes (`add-note`) or summarizing one after the fact (`summarize`).
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "[Meeting-Titel]"
 ---

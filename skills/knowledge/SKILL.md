@@ -6,7 +6,7 @@ description: |
   (3) User pastes a new document and wants it merged into knowledge,
   (4) User wants Confluence-ready export of a knowledge topic.
   Reads/writes Markdown files from ~/.project-hub/knowledge/<project-type>/.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "[list [project-type]|show <topic>|update <topic>|export <topic>|delete <topic>|sync [--force]]"
 ---

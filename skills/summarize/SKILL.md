@@ -5,7 +5,7 @@ description: |
   Optionally compare meeting notes against an agenda.
   Use when: user pastes an email or meeting notes and wants a summary,
   says "fasse zusammen", "summarize", "Summary erstellen".
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "<note-id|paste content directly>"
 ---

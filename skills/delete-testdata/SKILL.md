@@ -8,7 +8,7 @@ description: |
   skills. Use when: (1) skill-rollout's rollout pipeline or onboarding live-verification needs to
   tear down or verify this guard, (2) explicit "/project-hub:delete-testdata". Never triggers from
   ordinary conversation.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 disable-model-invocation: true
 ---

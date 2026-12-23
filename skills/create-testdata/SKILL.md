@@ -7,7 +7,7 @@ description: |
   rollout pipeline needs sandbox fixtures for this plugin, (2) explicit "/project-hub:create-testdata".
   Never triggers from ordinary conversation — this is machine-invoked test infrastructure, not a
   user-facing feature.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 disable-model-invocation: true
 ---

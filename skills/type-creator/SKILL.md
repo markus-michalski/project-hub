@@ -7,7 +7,7 @@ description: |
   Use when: (1) User says "neuen Projekttyp anlegen", "custom project type", "eigenen Typ erstellen",
   (2) User explicitly invokes `/project-hub:type-creator`,
   (3) User picks "Manage Project Types → Create" from /project-hub:configure.
-model: claude-haiku-4-5
+model: haiku
 user-invocable: true
 ---
 

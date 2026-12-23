@@ -10,7 +10,7 @@ description: |
   (3) Context is clearly about changing project-hub settings.
   Do NOT trigger on bare "konfigurieren" / "configure" / "Einstellungen" — defer to
   the specific plugin the user is talking about.
-model: claude-haiku-4-5
+model: haiku
 user-invocable: true
 ---
 

@@ -9,7 +9,7 @@ description: |
   (3) The mentioned project name is known to be a hub/client project (verify via
   `tool_list_projects` first if uncertain).
   Do NOT trigger on bare project-name mentions without hub context — defer.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "<project-name>"
 ---
