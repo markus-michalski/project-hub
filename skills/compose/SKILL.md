@@ -6,7 +6,7 @@ description: |
   Use when: user needs to write a communication, says "schreib eine E-Mail", "draft email",
   "Slack-Nachricht", "Teams-Nachricht", "Antwort auf diese E-Mail", "Projekt exportieren",
   "Projekt importieren", "Projekt für Kollegen exportieren", "Projekt aus Datei laden".
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "<email|slack|teams|export|import>"
 ---

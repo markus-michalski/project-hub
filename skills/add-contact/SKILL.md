@@ -3,7 +3,7 @@ name: add-contact
 description: |
   Add a contact (internal or external) to the active project.
   Use when: user wants to add a person, stakeholder, or contact to the current project.
-model: claude-sonnet-4-6
+model: inherit
 user-invocable: true
 ---
 

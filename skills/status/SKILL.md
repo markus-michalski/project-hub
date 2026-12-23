@@ -8,7 +8,7 @@ description: |
   ändern", (2) User explicitly invokes `/project-hub:status`,
   (3) An active hub project is loaded and the user wants its status/phase.
   Do NOT trigger on bare "Status" / "Stand" without hub/client context — defer.
-model: claude-haiku-4-5
+model: inherit
 user-invocable: true
 ---
 

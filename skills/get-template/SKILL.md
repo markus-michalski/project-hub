@@ -6,7 +6,7 @@ description: |
   Use when: (1) User says "Vorlage holen", "Projektvorlage", "Template für neues Projekt",
   "gib mir die Vorlage", "welche Felder brauche ich", (2) User explicitly invokes
   `/project-hub:get-template`, (3) User wants to prepare a project outside the chat.
-model: claude-sonnet-4-6
+model: inherit
 user-invocable: true
 argument-hint: "[project-type]"
 ---

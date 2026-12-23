@@ -9,7 +9,7 @@ description: |
   "What's next", "next step", "offene Aufgaben Hub", (2) User explicitly invokes
   `/project-hub:next-step`, (3) An active hub project is loaded and user asks about priorities.
   Do NOT trigger on bare "Was muss ich tun" / "What should I do" without hub context — defer.
-model: claude-sonnet-4-6
+model: inherit
 user-invocable: true
 ---
 

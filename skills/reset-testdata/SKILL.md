@@ -6,7 +6,7 @@ description: |
   gate before touching anything. Use when: (1) skill-rollout's rollout pipeline needs a clean fixture
   state between runs, (2) explicit "/project-hub:reset-testdata". Never triggers from ordinary
   conversation — this is machine-invoked test infrastructure, not a user-facing feature.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 disable-model-invocation: true
 ---

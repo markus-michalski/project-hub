@@ -7,7 +7,7 @@ description: |
   Use when: user says "Anhänge neu extrahieren", "alte Anhänge aufbereiten", "reextract",
   "Index für alte Anhänge auffüllen", "Rohdump durch Klartext ersetzen", or after an
   upgrade when existing projects still carry pre-#148 attachment data.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "[project-name]"
 ---

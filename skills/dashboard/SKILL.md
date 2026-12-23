@@ -8,7 +8,7 @@ description: |
   "Hub-Übersicht", (2) User explicitly invokes `/project-hub:dashboard`,
   (3) Context is clearly hub/client tracking.
   Do NOT trigger on bare "Dashboard" / "Übersicht" without hub/client context — defer.
-model: claude-sonnet-4-6
+model: inherit
 user-invocable: true
 ---
 

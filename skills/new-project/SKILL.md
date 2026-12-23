@@ -9,7 +9,7 @@ description: |
   "neuer Client im Hub", (2) User explicitly invokes `/project-hub:new-project`,
   (3) Context is clearly a client/contact-tracking project (CRM-like, not a code repo or creative work).
   Do NOT trigger on bare "neues Projekt" / "Projekt anlegen" without hub/client context — defer.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "<project-name>"
 ---

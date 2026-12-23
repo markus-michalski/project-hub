@@ -5,7 +5,7 @@ description: |
   Trigger when user says: "Report erstellen", "HTML-Report", "Bericht exportieren",
   "Dashboard exportieren", "Projektbericht", "report", "/project-hub:report",
   "Übersicht exportieren", "all-projects report".
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "[full|summary|all-projects]"
 ---

@@ -4,7 +4,7 @@ description: |
   Add a note, meeting minutes, email, or decision to the active project.
   Use when: user wants to log something, paste an email, add meeting notes,
   document a decision, or track an action item.
-model: claude-sonnet-4-6
+model: inherit
 user-invocable: true
 argument-hint: "<type: note|meeting-notes|email|decision|action-item>"
 ---

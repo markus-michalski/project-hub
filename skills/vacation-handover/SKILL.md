@@ -9,7 +9,7 @@ description: |
   "Übergabe erstellen", "handover document", "ich gehe in Urlaub",
   (2) User explicitly invokes `/project-hub:vacation-handover`.
   Do NOT trigger on bare "Urlaub" mentions without handover context — defer.
-model: claude-sonnet-4-6
+model: sonnet
 user-invocable: true
 argument-hint: "[start-date] [end-date]  — e.g. 28.07.2026 08.08.2026"
 ---
