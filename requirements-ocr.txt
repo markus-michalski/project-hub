@@ -6,4 +6,4 @@
 # RapidOCR uses the onnxruntime that markitdown already pulls in transitively (no second pin,
 # no version conflict) and ships its PP-OCRv6 small models inside the wheel, so OCR works
 # offline from the first run.
-rapidocr>=3,<4
+rapidocr>=3.10.1,<4
